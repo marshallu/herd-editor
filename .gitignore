@@ -2,6 +2,7 @@
 node_modules
 vendor
 .phpcs-cache
+.amp/portals/*
 
 # build/ is deliberately NOT ignored. WordPress VIP runs no build step, and
 # Composer installs this package as plain files, so the compiled assets have to
