@@ -1,9 +1,33 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
-import { normalizeRichTextHtml, sanitizeInlineHtml } from '../src/ui/InlineRichText.js';
 
-const { document: doc } = new JSDOM( '<!doctype html><html><body></body></html>' ).window;
+const dom = new JSDOM( '<!doctype html><html><body></body></html>', { pretendToBeVisual: true } );
+Object.assign( globalThis, { window: dom.window, document: dom.window.document, HTMLElement: dom.window.HTMLElement, Node: dom.window.Node } );
+globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+
+const { createElement, createRoot } = await import( '@wordpress/element' );
+const { act } = await import( 'react' );
+const { InlineRichText, normalizeInlineHtml, normalizeRichTextHtml } = await import( '../src/ui/InlineRichText.js' );
+
+/* Markup Gutenberg writes into a paragraph, in Gutenberg's own spelling. */
+const GUTENBERG = 'See <a href="https://marshall.edu/x" data-type="page" data-id="12">x</a>, '
+	+ '<mark style="background-color:rgba(0,0,0,0)" class="has-inline-color has-vivid-red-color">red</mark>'
+	+ '<sup data-fn="a1b2" class="fn"><a href="#a1b2" id="a1b2-link">1</a></sup> '
+	+ '<img class="wp-image-5" style="width:20px" src="https://x/y.png" alt=""> it&#8217;s<br />next';
+
+async function mount( props ) {
+	const host = document.createElement( 'div' );
+	document.body.appendChild( host );
+	const changes = [];
+	const root = createRoot( host );
+	await act( async () => root.render( createElement( InlineRichText, { onChange: ( value ) => changes.push( value ), ...props } ) ) );
+	const box = host.querySelector( '[contenteditable]' );
+	const fire = ( type, init = {} ) => act( async () => {
+		box.dispatchEvent( new dom.window[ type === 'keydown' ? 'KeyboardEvent' : ( type === 'focusout' ? 'FocusEvent' : 'Event' ) ]( type, { bubbles: true, cancelable: true, ...init } ) );
+	} );
+	return { box, changes, fire, unmount: () => act( async () => root.unmount() ) };
+}
 
 test( 'normalizes browser empty-editor artifacts to an empty string', () => {
 	assert.equal( normalizeRichTextHtml( '' ), '' );
@@ -13,15 +37,56 @@ test( 'normalizes browser empty-editor artifacts to an empty string', () => {
 	assert.equal( normalizeRichTextHtml( 'Hello <strong>world</strong>' ), 'Hello <strong>world</strong>' );
 } );
 
-test( 'sanitizes pasted inline HTML while preserving standard inline formatting and safe links', () => {
-	const dirty = '<div onclick="evil()"><p>Hello <strong style="color:red">bold</strong> and <a href="https://marshall.edu" target="_blank" onclick="x()">Marshall</a><script>alert(1)</script></p></div>';
+test( 'bold and italic are written as Gutenberg writes them, attributes and neighbours kept', () => {
 	assert.equal(
-		sanitizeInlineHtml( dirty, doc ),
-		'Hello <strong>bold</strong> and <a href="https://marshall.edu" target="_blank">Marshall</a>'
+		normalizeInlineHtml( '<b>a</b> <i class="k">b</i> <mark class="has-inline-color">c</mark> <bdi>d</bdi>', document ),
+		'<strong>a</strong> <em class="k">b</em> <mark class="has-inline-color">c</mark> <bdi>d</bdi>'
 	);
 } );
 
-test( 'strips javascript: URLs from inline links', () => {
-	const dirty = '<a href="javascript:alert(1)">Click</a>';
-	assert.equal( sanitizeInlineHtml( dirty, doc ), '<a>Click</a>' );
+test( 'leaving a paragraph without editing it changes nothing', async () => {
+	const { box, changes, fire, unmount } = await mount( { value: GUTENBERG } );
+	const before = box.innerHTML;
+	await fire( 'focusout' );
+	assert.deepEqual( changes, [] );
+	assert.equal( box.innerHTML, before );
+	await unmount();
+} );
+
+test( 'an edit keeps the Gutenberg markup around it', async () => {
+	const { box, changes, fire, unmount } = await mount( { value: GUTENBERG } );
+	box.insertAdjacentText( 'beforeend', '!' );
+	await fire( 'input' );
+	await fire( 'focusout' );
+	assert.equal( changes.length, 1 );
+	for ( const kept of [ 'data-type="page"', 'data-id="12"', 'has-vivid-red-color', 'data-fn="a1b2"', 'id="a1b2-link"', 'class="wp-image-5"' ] ) {
+		assert.ok( changes[ 0 ].includes( kept ), `kept ${ kept }` );
+	}
+	assert.ok( changes[ 0 ].endsWith( 'next!' ) );
+	await unmount();
+} );
+
+test( 'a browser <b> is emitted as <strong> and settled in the DOM on blur', async () => {
+	const { box, changes, fire, unmount } = await mount( { value: 'plain' } );
+	box.innerHTML = '<b>plain</b>';
+	await fire( 'input' );
+	assert.deepEqual( changes, [ '<strong>plain</strong>' ] );
+	await fire( 'focusout' );
+	assert.equal( box.innerHTML, '<strong>plain</strong>' );
+	assert.equal( changes.length, 1 );
+	await unmount();
+} );
+
+test( 'Enter never lets the browser nest a block element inside the paragraph', async () => {
+	for ( const singleLine of [ false, true ] ) {
+		const { fire, unmount } = await mount( { value: 'one', singleLine } );
+		let prevented = null;
+		// After React's root listener, which is where the handler runs.
+		const listen = ( event ) => { prevented = event.defaultPrevented; };
+		document.addEventListener( 'keydown', listen );
+		await fire( 'keydown', { key: 'Enter' } );
+		document.removeEventListener( 'keydown', listen );
+		assert.equal( prevented, true, `singleLine: ${ singleLine }` );
+		await unmount();
+	}
 } );

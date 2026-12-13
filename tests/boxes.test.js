@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 import { enhanceBoxes } from '../src/ui/acf/boxes.js';
+import { resetIconsLoader } from '../src/ui/acf/icons.js';
 
 /*
  * The shell src/rail.js leaves behind: postboxes on a rail panel, and the block
@@ -312,4 +313,48 @@ test( 'a repeater with no cap just counts, because there is no headroom to repor
 	const doc = build();
 	enhanceBoxes( fakeAcf() );
 	assert.equal( doc.querySelector( '.herd-repeater__count' ).textContent, '1 item' );
+} );
+
+test( 'a rail repeater row draws its icon once the lazily loaded set arrives', async () => {
+	/* A repeater of cards rather than links: only those draw a thumbnail. */
+	const dom = new JSDOM( `<div class="wrap herd-editor-screen"><form id="post"><div class="herd-rail__panel" data-panel="more"><div class="postbox">
+<div class="acf-field acf-field-repeater" data-name="highlights"><div class="acf-input"><div class="acf-repeater -row"><table class="acf-table"><tbody>
+  <tr class="acf-row" data-id="row-0">
+    <td class="acf-row-handle order"><span class="acf-row-number">1</span></td>
+    <td class="acf-fields -left">
+      <div class="acf-field acf-field-text" data-name="title" data-type="text"><div class="acf-label"><label>Title</label></div><div class="acf-input"><input type="text" value="Visit"></div></div>
+      ${ navSettings( { icon: 'info-circle' } ) }
+    </td>
+    <td class="acf-row-handle remove"></td>
+  </tr>
+</tbody></table></div></div></div>
+</div></div></form></div>` );
+	global.document = dom.window.document;
+	global.window = dom.window;
+	global.MutationObserver = dom.window.MutationObserver;
+	const doc = dom.window.document;
+	resetIconsLoader();
+	window.HerdEditor = { iconsUrl: '/wp-admin/admin-ajax.php?action=herd_editor_icons' };
+	const icons = { 'info-circle': '<svg data-icon="info-circle"></svg>', location: '<svg data-icon="location"></svg>' };
+	const realFetch = globalThis.fetch;
+	let arrive;
+	globalThis.fetch = () => new Promise( ( resolve ) => {
+		arrive = () => resolve( { json: async () => ( { success: true, data: { icons } } ) } );
+	} );
+	try {
+		const stop = enhanceBoxes( fakeAcf() );
+		const thumb = doc.querySelector( '[data-name="highlights"] tr.acf-row .herd-cardrow__thumb' );
+		assert.ok( thumb, 'the row has a thumbnail slot' );
+		assert.equal( thumb.innerHTML, '' );
+		await Promise.resolve();
+		assert.equal( typeof arrive, 'function', 'the rail asked for the icon set' );
+		arrive();
+		await new Promise( ( resolve ) => setTimeout( resolve, 0 ) );
+		assert.equal( thumb.querySelector( 'svg' )?.dataset.icon, 'info-circle' );
+		stop();
+	} finally {
+		globalThis.fetch = realFetch;
+		resetIconsLoader();
+		delete window.HerdEditor;
+	}
 } );

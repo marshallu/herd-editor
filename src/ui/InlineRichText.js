@@ -18,57 +18,40 @@ export function normalizeRichTextHtml( html ) {
 }
 
 /**
- * Strip unsafe elements and attributes from inline HTML pasted or typed into a
- * single-block paragraph or heading. Keeps only standard inline formatting tags.
+ * Rewrite the `<b>` and `<i>` that `execCommand` produces as the `<strong>` and
+ * `<em>` Gutenberg's own formats write, so both editors save the same markup.
+ *
+ * Everything else is left exactly as found. This runs on content Gutenberg
+ * wrote too -- link `data-*` attributes, highlight colours, footnote anchors,
+ * inline images -- and a paragraph opened here must survive the trip back.
  */
-export function sanitizeInlineHtml( html, doc = document ) {
-	const raw = String( html ?? '' );
-	if ( ! raw ) return '';
+export function normalizeInlineHtml( html, doc = document ) {
+	const value = normalizeRichTextHtml( html );
+	if ( ! /<\/?[bi][\s>]/i.test( value ) ) return value;
 	const template = doc.createElement( 'template' );
-	template.innerHTML = raw;
-	const allowed = new Set( [ 'STRONG', 'B', 'EM', 'I', 'A', 'CODE', 'S', 'DEL', 'SUB', 'SUP', 'MARK', 'BR', 'SPAN' ] );
-
-	const cleanNode = ( node ) => {
-		if ( node.nodeType === 3 ) return;
-		if ( node.nodeType !== 1 ) {
-			node.remove();
-			return;
-		}
-		Array.from( node.childNodes ).forEach( cleanNode );
-		const tag = node.tagName.toUpperCase();
-		if ( ! allowed.has( tag ) ) {
-			if ( tag === 'SCRIPT' || tag === 'STYLE' ) {
-				node.remove();
-				return;
-			}
-			node.replaceWith( ...Array.from( node.childNodes ) );
-			return;
-		}
-		Array.from( node.attributes ).forEach( ( attr ) => {
-			const name = attr.name.toLowerCase();
-			if ( tag === 'A' && ( name === 'href' || name === 'target' || name === 'rel' ) ) {
-				if ( name === 'href' && /^\s*javascript:/i.test( attr.value ) ) {
-					node.removeAttribute( attr.name );
-				}
-				return;
-			}
-			node.removeAttribute( attr.name );
-		} );
-	};
-
-	Array.from( template.content.childNodes ).forEach( cleanNode );
-	return normalizeRichTextHtml( template.innerHTML );
+	template.innerHTML = value;
+	template.content.querySelectorAll( 'b, i' ).forEach( ( node ) => {
+		const replacement = doc.createElement( node.tagName === 'B' ? 'strong' : 'em' );
+		Array.from( node.attributes ).forEach( ( attr ) => replacement.setAttribute( attr.name, attr.value ) );
+		replacement.append( ...node.childNodes );
+		node.replaceWith( replacement );
+	} );
+	return template.innerHTML;
 }
 
 export function InlineRichText( { value = '', onChange, placeholder = '', 'aria-label': ariaLabel = '', singleLine = false, className = 'herd-richtext' } ) {
 	const editorRef = useRef( null );
-	const lastEmitted = useRef( value );
+	/* null until the first value is written into the DOM. */
+	const lastEmitted = useRef( null );
 
 	useEffect( () => {
 		const node = editorRef.current;
 		if ( ! node ) return;
 		const next = String( value ?? '' );
-		if ( next === lastEmitted.current && node.innerHTML === next ) return;
+		/* Our own change coming back. The DOM may still hold the `<b>` that
+		 * normalizeInlineHtml() rewrote, and replacing it mid-edit would throw
+		 * the caret to the start. */
+		if ( next === lastEmitted.current ) return;
 		if ( node.innerHTML !== next ) {
 			node.innerHTML = next;
 		}
@@ -78,7 +61,7 @@ export function InlineRichText( { value = '', onChange, placeholder = '', 'aria-
 	const emit = () => {
 		const node = editorRef.current;
 		if ( ! node ) return;
-		const next = normalizeRichTextHtml( node.innerHTML );
+		const next = normalizeInlineHtml( node.innerHTML );
 		if ( next !== lastEmitted.current ) {
 			lastEmitted.current = next;
 			onChange?.( next );
@@ -104,8 +87,12 @@ export function InlineRichText( { value = '', onChange, placeholder = '', 'aria-
 	};
 
 	const onKeyDown = ( event ) => {
-		if ( singleLine && event.key === 'Enter' ) {
+		if ( event.key === 'Enter' ) {
+			/* A contentEditable div answers Enter with a nested <div>, and a
+			 * <div> inside a <p> is invalid markup. A paragraph gets a line
+			 * break, as Shift+Enter gives in Gutenberg; a heading gets nothing. */
 			event.preventDefault();
+			if ( ! singleLine ) runCommand( 'insertLineBreak' );
 			return;
 		}
 		if ( ( event.metaKey || event.ctrlKey ) && ! event.altKey ) {
@@ -135,17 +122,14 @@ export function InlineRichText( { value = '', onChange, placeholder = '', 'aria-
 		emit();
 	};
 
+	/* Settle the DOM on the way out: the <b> left by execCommand becomes the
+	 * <strong> already emitted, now that moving the caret no longer matters.
+	 * Nothing is emitted here. Re-reading innerHTML would hand back the
+	 * browser's spelling of untouched content (`<br />` as `<br>`, `&#8217;` as
+	 * a bare quote) and dirty a post nobody edited. */
 	const onBlur = () => {
 		const node = editorRef.current;
-		if ( ! node ) return;
-		const sanitized = sanitizeInlineHtml( node.innerHTML );
-		if ( node.innerHTML !== sanitized ) {
-			node.innerHTML = sanitized;
-		}
-		if ( sanitized !== lastEmitted.current ) {
-			lastEmitted.current = sanitized;
-			onChange?.( sanitized );
-		}
+		if ( node && /<\/?[bi][\s>]/i.test( node.innerHTML ) ) node.innerHTML = lastEmitted.current;
 	};
 
 	const preventFocusLoss = ( event ) => event.preventDefault();

@@ -19,3 +19,18 @@ test( 'core autosaves identify themselves as Herd writes', () => {
 	const end = app.indexOf( 'const onAfter =', start );
 	assert.match( app.slice( start, end ), /postData\['herd-editor'\]\s*=\s*1/ );
 } );
+
+/*
+ * The form listeners bind once, so anything they reach reads dirty domains
+ * through the ref. A bare `dirtyDomains` there is the first render's value:
+ * a save would compare against all-clean and leave rail edits dirty forever.
+ */
+test( 'save and recovery read the current dirty domains, not the first render\'s', () => {
+	const persist = app.slice( app.indexOf( 'const persistRecovery = async' ), app.indexOf( '};', app.indexOf( 'const persistRecovery = async' ) ) );
+	const effectStart = app.lastIndexOf( 'useEffect( () => {', app.indexOf( 'const save = async' ) );
+	const effect = app.slice( effectStart, app.indexOf( '}, [] );', effectStart ) );
+	assert.ok( effect.includes( 'const save = async' ) && effect.includes( "addEventListener( 'submit'" ) );
+	for ( const body of [ persist, effect ] ) {
+		assert.doesNotMatch( body.replace( /\/\*[\s\S]*?\*\/|\/\/.*$/gm, '' ), /(?<![\w.])dirtyDomains\b/ );
+	}
+} );

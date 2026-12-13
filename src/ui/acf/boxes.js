@@ -34,6 +34,7 @@ import { decorateAccordions } from './accordion.js';
 import { decorateDeps } from './dep.js';
 import { applyWidths } from './widths.js';
 import { decorateLinks, resetLinks } from './link.js';
+import { ensureIconsLoaded } from './icons.js';
 import { decorateRepeaters } from './repeater.js';
 
 /** The two surfaces src/rail.js puts postboxes on; see src/css/_boxes.scss. */
@@ -77,6 +78,10 @@ export function enhanceBoxes( acf ) {
 	document.querySelectorAll( RAIL ).forEach( ( panel ) => {
 		stops.push( decorateRepeaters( panel, decorateRow ) );
 	} );
+	/* A rail repeater row shows its icon as its thumbnail. Block forms wait for
+	 * the icon set before they mount; the rail is drawn at boot, so it asks for
+	 * the set here and its repeaters repaint when it lands. */
+	if ( document.querySelector( `${ RAIL } .acf-field-repeater select` ) ) ensureIconsLoaded();
 
 	if ( typeof acf?.addAction !== 'function' ) return () => stops.forEach( ( stop ) => stop && stop() );
 

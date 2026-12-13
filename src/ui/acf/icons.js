@@ -79,6 +79,9 @@ export function ensureIconsLoaded( fetcher = globalThis.fetch ) {
 				const loaded = payload?.success && payload?.data?.icons && typeof payload.data.icons === 'object' ? payload.data.icons : {};
 				if ( typeof window !== 'undefined' && window.HerdEditor ) {
 					window.HerdEditor.icons = loaded;
+					/* Anything drawn before the set arrived -- the rail's repeater
+					 * rows, built at boot -- repaints itself on this. */
+					window.dispatchEvent?.( new window.CustomEvent( 'herd:icons-loaded' ) );
 				}
 				return loaded;
 			} )

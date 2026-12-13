@@ -36,8 +36,13 @@ const CORE_ADAPTERS = [ 'paragraph', 'heading', 'html', 'shortcode' ];
 const SETTLE_MS = 2000;
 
 export function HerdEditorApp( { config } ) {
-	const initialContent = config.postContent ?? document.getElementById( 'content' )?.value ?? '';
-	const controller = useRef( new DocumentController( parseDocument( initialContent ) ) ).current;
+	/* Read once: syncContent() keeps rewriting #content, so a later read would
+	 * return the edited document rather than the one this screen loaded. */
+	const initialContent = useRef( null );
+	if ( initialContent.current === null ) initialContent.current = document.getElementById( 'content' )?.value ?? '';
+	const controllerRef = useRef( null );
+	if ( controllerRef.current === null ) controllerRef.current = new DocumentController( parseDocument( initialContent.current ) );
+	const controller = controllerRef.current;
 	const [ generation, setGeneration ] = useState( 0 );
 	const [ formVersions, setFormVersions ] = useState( () => ( {} ) );
 	const [ openPanels, setOpenPanels ] = useState( () => new Set() );
@@ -235,7 +240,7 @@ export function HerdEditorApp( { config } ) {
 	const recoveryId = recoveryRecordId( config.currentUserId, config.postId );
 	const recoveryPayload = () => ( { content: controller.serialize(), fields: nativeFormValues( document.getElementById( 'post' ) ), savedMarker: config.saveMarker, createdAt: Date.now() } );
 	const persistRecovery = async () => {
-		if ( ! recoveryKeyRef.current || !( controller.dirty || anyDirty( dirtyDomains ) ) ) return;
+		if ( ! recoveryKeyRef.current || !( controller.dirty || anyDirty( dirtyDomainsRef.current ) ) ) return;
 		try {
 			const payload = recoveryPayload();
 			const encrypted = await encryptRecovery( payload, recoveryKeyRef.current );
@@ -424,7 +429,7 @@ export function HerdEditorApp( { config } ) {
 			 * would quietly call that edit saved and lose it.
 			 */
 			const snapshot = controller.serialize();
-			const domainSnapshot = { ...dirtyDomains };
+			const domainSnapshot = { ...dirtyDomainsRef.current };
 			await persistRecovery();
 
 			const pressed = performance.now();
@@ -596,7 +601,7 @@ export function HerdEditorApp( { config } ) {
 		if ( ! recovery.payload ) return;
 		controller.history = [ parseDocument( recovery.payload.content || '' ) ];
 		controller.index = 0;
-		controller.cleanSource = initialContent;
+		controller.cleanSource = initialContent.current;
 		restoreNativeFormValues( document.getElementById( 'post' ), recovery.payload.fields );
 		setDirtyDomains( ( current ) => markDomain( current, 'nativeMeta' ) ); refresh(); setRecovery( ( current ) => ( { ...current, payload: null } ) );
 	};

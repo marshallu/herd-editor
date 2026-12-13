@@ -479,7 +479,11 @@ function decorateRepeater( field, onRow ) {
 	refreshAll();
 	realRows( repeater ).forEach( ( row ) => setOpen( row, false ) );
 
+	// Icons load on demand, so a row drawn first is drawn without its icon.
+	window.addEventListener( 'herd:icons-loaded', refreshAll );
+
 	return () => {
+		window.removeEventListener( 'herd:icons-loaded', refreshAll );
 		observer.disconnect();
 		repeater.removeEventListener( 'mousedown', onDragStart );
 		repeater.removeEventListener( 'input', onEdit );

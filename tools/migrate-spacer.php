@@ -81,7 +81,10 @@ if ( '' !== $acf_json ) {
 		$remaining += $count;
 		WP_CLI::line( sprintf( '%s %d spacer(s) in %s', $verify ? 'Found' : ( $dry_run ? 'Would convert' : 'Converted' ), $count, basename( $file ) ) );
 		if ( ! $dry_run && ! $verify ) {
-			$encoded = wp_json_encode( $group, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE ) . "\n";
+			// ACF offers "Sync available" only for a file newer than the
+			// database copy; an unchanged timestamp would hide the conversion.
+			$group['modified'] = time();
+			$encoded           = wp_json_encode( $group, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE ) . "\n";
 			file_put_contents( $file, $encoded ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
 		}
 	}
