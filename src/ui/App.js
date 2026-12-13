@@ -3,7 +3,7 @@
 import { createElement, createPortal, useEffect, useMemo, useRef, useState } from '@wordpress/element';
 import { adapterFor, blockMutationPolicy, canAddBlock, createAcfBlock } from '../adapters.js';
 import { DocumentController } from '../controller.js';
-import { changedAttributeIds, ensureStructuralIds, parseDocument } from '../document.js';
+import { changedAttributeIds, parseDocument } from '../document.js';
 import { BarTools } from './CommandBar.js';
 import { BlockRow } from './BlockRow.js';
 import { InsertPoint } from './InsertPoint.js';
@@ -36,9 +36,8 @@ const CORE_ADAPTERS = [ 'paragraph', 'heading', 'html', 'shortcode' ];
 const SETTLE_MS = 2000;
 
 export function HerdEditorApp( { config } ) {
-	/* IDs are saved with ACF blocks, giving the server a stable identity even
-	 * when two blocks have identical fields. */
-	const controller = useRef( new DocumentController( ensureStructuralIds( parseDocument( config.postContent ) ) ) ).current;
+	const initialContent = config.postContent ?? document.getElementById( 'content' )?.value ?? '';
+	const controller = useRef( new DocumentController( parseDocument( initialContent ) ) ).current;
 	const [ generation, setGeneration ] = useState( 0 );
 	const [ formVersions, setFormVersions ] = useState( () => ( {} ) );
 	const [ openPanels, setOpenPanels ] = useState( () => new Set() );
@@ -106,13 +105,30 @@ export function HerdEditorApp( { config } ) {
 	const destinations = useMemo( () => movingId ? moveDestinations( controller.blocks, movingId, describeBlock ) : [], [ generation, movingId ] );
 	const rows = useMemo( () => search ? searchRows( controller.blocks, search, config.blockTypes, { acfFields: config.acfFields, validationErrors, duplicateIds } ) : normalRows, [ generation, normalRows, search, validationErrors, duplicateIds ] );
 	const outline = useMemo( () => outlineRows( controller.blocks, config.blockTypes ), [ generation ] );
+	const dirtyDomainsRef = useRef( dirtyDomains );
+	dirtyDomainsRef.current = dirtyDomains;
 	const dirty = controller.dirty || anyDirty( dirtyDomains );
 	useEffect( () => {
 		window.dispatchEvent( new CustomEvent( 'herd:dirty-domains', { detail: dirtyDomains } ) );
 	}, [ dirtyDomains ] );
-	const counts = blockCounts( controller.blocks );
-	const named = topLevelPositions( controller.blocks );
-	const movingPosition = movingId ? topLevelSlot( controller.blocks, movingId ) + 1 : 0;
+	const counts = useMemo( () => blockCounts( controller.blocks ), [ generation ] );
+	const named = useMemo( () => topLevelPositions( controller.blocks ), [ generation ] );
+	const slotMap = useMemo( () => new Map( named.map( ( item, index ) => [ item.clientId, index ] ) ), [ named ] );
+	const errorBlockIds = useMemo( () => new Set( validationErrors.filter( ( result ) => result.severity === 'error' && result.blockId ).map( ( result ) => result.blockId ) ), [ validationErrors ] );
+	const summaries = useMemo( () => {
+		const map = new Map();
+		const walk = ( list ) => {
+			for ( const item of list || [] ) {
+				const metadata = config.blockTypes[ item.name ] || {};
+				const adapter = adapterFor( item, metadata );
+				map.set( item.clientId, blockSummary( item, adapter.id, bodyFor( item ) ) );
+				if ( item.innerBlocks?.length ) walk( item.innerBlocks );
+			}
+		};
+		walk( controller.blocks );
+		return map;
+	}, [ generation ] );
+	const movingPosition = movingId ? ( slotMap.get( movingId ) ?? -1 ) + 1 : 0;
 
 	// Editorial results are derived state. Recalculate after structural or field edits;
 	// server preflight adds authoritative ACF/site-policy results before publishing.
@@ -484,7 +500,7 @@ export function HerdEditorApp( { config } ) {
 				isPublished: result.isPublished,
 				viewUrl: result.viewUrl,
 				permalink: result.permalink,
-				structuralBaseline: result.structuralBaseline || config.structuralBaseline,
+				structuralBaseline: result.structuralBaseline || config.structuralBaseline || document.getElementById( 'herd_structural_baseline' )?.value || '',
 			} );
 			const baselineField = document.getElementById( 'herd_structural_baseline' );
 			if ( baselineField && result.structuralBaseline ) baselineField.value = result.structuralBaseline;
@@ -541,7 +557,11 @@ export function HerdEditorApp( { config } ) {
 				window.dispatchEvent( new CustomEvent( 'herd:recovery-diagnostic', { detail: { type: 'save-failed', error: String( error ) } } ) );
 			} );
 		};
-		const click = () => syncContent();
+		const click = ( event ) => {
+			if ( event.target?.closest?.( '#post-preview, #publish, #save-post, [type="submit"]' ) ) {
+				syncContent();
+			}
+		};
 		/*
 		 * No exemption for a save in progress any more. A save used to be a
 		 * navigation this guard had to be told to let through; now it never
@@ -550,7 +570,7 @@ export function HerdEditorApp( { config } ) {
 		 * back arrow -- which is precisely what should be asked about.
 		 */
 		const unload = ( event ) => {
-			if ( controller.dirty || anyDirty( dirtyDomains ) ) {
+			if ( controller.dirty || anyDirty( dirtyDomainsRef.current ) ) {
 				event.preventDefault();
 				event.returnValue = '';
 			}
@@ -570,13 +590,13 @@ export function HerdEditorApp( { config } ) {
 			window.removeEventListener( 'herd:lock-lost', onLost );
 			window.removeEventListener( 'beforeunload', unload );
 		};
-		}, [ dirtyDomains ] );
+	}, [] );
 
 	const restoreRecovery = () => {
 		if ( ! recovery.payload ) return;
 		controller.history = [ parseDocument( recovery.payload.content || '' ) ];
 		controller.index = 0;
-		controller.cleanSource = config.postContent;
+		controller.cleanSource = initialContent;
 		restoreNativeFormValues( document.getElementById( 'post' ), recovery.payload.fields );
 		setDirtyDomains( ( current ) => markDomain( current, 'nativeMeta' ) ); refresh(); setRecovery( ( current ) => ( { ...current, payload: null } ) );
 	};
@@ -968,7 +988,7 @@ export function HerdEditorApp( { config } ) {
 			const { block } = row;
 			const metadata = config.blockTypes[ block.name ] || {};
 			const adapter = adapterFor( block, metadata );
-			const slot = row.ancestors.length ? -1 : topLevelSlot( controller.blocks, block.clientId );
+			const slot = row.ancestors.length ? -1 : ( slotMap.get( block.clientId ) ?? -1 );
 			const policy = blockMutationPolicy( block, config.templateLock );
 			const structural = adapter.structural && slot >= 0 && ( ( policy.move && allowed( 'move', block ) ) || ( policy.remove && allowed( 'remove', block ) ) || ( policy.insert && allowed( 'insert', block ) ) );
 			const title = nameOf( block );
@@ -981,11 +1001,11 @@ export function HerdEditorApp( { config } ) {
 				block,
 				depth: row.ancestors.length,
 				title,
-				summary: blockSummary( block, adapter.id, bodyFor( block ) ),
+				summary: summaries.get( block.clientId ) || '',
 				icon: iconOf( metadata ),
 				badge: adapter.editable ? null : ( metadata.readOnly ? 'Open in Block Editor' : ( metadata.registered ? 'Read only' : 'Unsupported' ) ),
 				hidden: isHidden( block ),
-				warning: validationErrors.some( ( result ) => result.blockId === block.clientId && result.severity === 'error' ) ? 'Needs attention' : ( duplicateIds.has( anchor ) ? 'Duplicate anchor' : null ),
+				warning: errorBlockIds.has( block.clientId ) ? 'Needs attention' : ( duplicateIds.has( anchor ) ? 'Duplicate anchor' : null ),
 				searchMatch: row.matches,
 				matchLabel: row.match?.location,
 				searchTerm: search,
@@ -1001,7 +1021,10 @@ export function HerdEditorApp( { config } ) {
 				duplicateDisabled: ! policy.insert || ! allowed( 'duplicate', block ) || duplicationProfile( config.duplicationProfiles, block ).policy === 'blocked' || metadata.multiple === false && counts[ block.name ] > 0,
 				deleteDisabled: ! policy.remove || ! allowed( 'remove', block ),
 				tabIndex: focusedId === null ? ( index === 0 ? 0 : -1 ) : ( focusedId === block.clientId ? 0 : -1 ),
-				registerRef: ( node ) => node ? rowRefs.current.set( block.clientId, node ) : rowRefs.current.delete( block.clientId ),
+				registerRef: ( node ) => {
+					if ( node ) rowRefs.current.set( block.clientId, node );
+					else rowRefs.current.delete( block.clientId );
+				},
 				onFocus: () => setFocusedId( block.clientId ),
 				onToggle: () => togglePanel( block.clientId, adapter.id === 'acf' ),
 				onToggleChildren: () => toggleChildren( block.clientId ),

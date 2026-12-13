@@ -1,4 +1,5 @@
 import { buildFetchBlockPayload, dataAttributesFromForm, mergeAcfBlockData } from './helpers.js';
+import { ensureIconsLoaded } from '../ui/acf/icons.js';
 
 /**
  * Compatibility boundary for ACF internals. No UI component should use acf.ajax,
@@ -52,7 +53,7 @@ export class AcfBlockFormBridge {
 
 	async mount( host ) {
 		this.host = host;
-		const html = await this.fetchForm();
+		const [ html ] = await Promise.all( [ this.fetchForm(), ensureIconsLoaded() ] );
 		if ( this.disposed ) { const error = new Error( 'Request aborted.' ); error.name = 'AbortError'; throw error; }
 		if ( ! html.trim() ) return { status: 'empty' };
 		host.innerHTML = html;

@@ -4,6 +4,7 @@
  * Description: A dedicated Herd Editor mode for editing existing ACF blocks alongside Classic and Block Editor.
  * Version: 1.0.9
  * Requires at least: 6.5
+ * Tested up to: 7.2
  * Requires PHP: 8.2
  * Requires Plugins: advanced-custom-fields-pro
  * Text Domain: herd-editor
@@ -48,24 +49,43 @@ function herd_editor_has_acf_pro() {
 	return defined( 'ACF_VERSION' ) && version_compare( ACF_VERSION, HERD_EDITOR_MIN_ACF, '>=' );
 }
 
-/** A JSON-safe schema map limited to the ACF blocks in this document. */
-function herd_editor_search_fields( $content ) {
-	if ( ! function_exists( 'acf_get_block_fields' ) ) { return array();
+/**
+ * A JSON-safe schema map limited to the ACF blocks in this document.
+ *
+ * @param string     $content Post content.
+ * @param array|null $blocks  Optional pre-parsed block tree.
+ * @return array<string, array{label: string, choices: array<string, string>}>
+ */
+function herd_editor_search_fields( $content, $blocks = null ) {
+	if ( ! function_exists( 'acf_get_block_fields' ) ) {
+		return array();
 	}
-	$blocks = array();
-	herd_editor_acf_blocks_from_tree( parse_blocks( (string) $content ), $blocks );
-	$map = array();
-	foreach ( $blocks as $block ) {
-		$fields = (array) acf_get_block_fields( array( 'name' => (string) $block['blockName'] ) );
+	$acf_blocks = array();
+	$parsed     = is_array( $blocks ) ? $blocks : parse_blocks( (string) $content );
+	herd_editor_acf_blocks_from_tree( $parsed, $acf_blocks );
+	$map        = array();
+	$seen_names = array();
+	foreach ( $acf_blocks as $block ) {
+		$block_name = (string) $block['blockName'];
+		if ( isset( $seen_names[ $block_name ] ) ) {
+			continue;
+		}
+		$seen_names[ $block_name ] = true;
+		$fields                    = (array) acf_get_block_fields( array( 'name' => $block_name ) );
 		foreach ( $fields as $field ) {
-			if ( empty( $field['key'] ) ) { continue;
+			if ( empty( $field['key'] ) ) {
+				continue;
 			}
 			$choices = array();
 			foreach ( (array) ( $field['choices'] ?? array() ) as $value => $label ) {
-				if ( is_scalar( $value ) && is_scalar( $label ) ) { $choices[ (string) $value ] = wp_strip_all_tags( (string) $label );
+				if ( is_scalar( $value ) && is_scalar( $label ) ) {
+					$choices[ (string) $value ] = wp_strip_all_tags( (string) $label );
 				}
 			}
-			$map[ (string) $field['key'] ] = array( 'label' => wp_strip_all_tags( (string) ( $field['label'] ?? '' ) ), 'choices' => $choices );
+			$map[ (string) $field['key'] ] = array(
+				'label'   => wp_strip_all_tags( (string) ( $field['label'] ?? '' ) ),
+				'choices' => $choices,
+			);
 		}
 	}
 	return $map;
@@ -229,74 +249,286 @@ function herd_editor_structural_policy( $post ) {
 	return $policy;
 }
 
-/** Return structural facts keyed by serialized Herd IDs. */
-function herd_editor_structural_facts( $blocks, $parent_path = '', &$facts = array() ) {
+/**
+ * Return compact structural facts for ACF blocks without requiring any
+ * Herd-specific attribute in post_content.
+ *
+ * @param array  $blocks           Parsed block tree.
+ * @param string $visibility_field Optional ACF field name representing block visibility.
+ * @param string $parent_path      Internal recursive path prefix.
+ * @param array  $facts            Accumulator list of block facts.
+ * @return array<int, array<string, mixed>>
+ */
+function herd_editor_structural_facts( $blocks, $visibility_field = '', $parent_path = '', &$facts = array() ) {
 	foreach ( (array) $blocks as $index => $block ) {
-		$name = isset( $block['blockName'] ) ? (string) $block['blockName'] : '';
-		$attrs = isset( $block['attrs'] ) ? (array) $block['attrs'] : array();
-		$id = isset( $attrs['herdStructuralId'] ) ? (string) $attrs['herdStructuralId'] : '';
-		$path = $parent_path . '/' . $index;
-		if ( 0 === strpos( $name, 'acf/' ) && preg_match( '/^herd-[a-z0-9-]{8,}$/i', $id ) ) {
-			$data = isset( $attrs['data'] ) && is_array( $attrs['data'] ) ? $attrs['data'] : array();
-			$facts[ $id ] = array( 'name' => $name, 'path' => $path, 'anchor' => isset( $attrs['anchor'] ) ? (string) $attrs['anchor'] : '', 'visibility' => $data );
+		$name  = isset( $block['blockName'] ) ? (string) $block['blockName'] : '';
+		$attrs = isset( $block['attrs'] ) && is_array( $block['attrs'] ) ? $block['attrs'] : array();
+		$path  = $parent_path . '/' . $index;
+		if ( 0 === strpos( $name, 'acf/' ) ) {
+			$data       = isset( $attrs['data'] ) && is_array( $attrs['data'] ) ? $attrs['data'] : array();
+			$visibility = '' !== $visibility_field && array_key_exists( $visibility_field, $data ) ? $data[ $visibility_field ] : null;
+			$id         = isset( $attrs['herdStructuralId'] ) && preg_match( '/^herd-[a-z0-9-]{8,}$/i', (string) $attrs['herdStructuralId'] )
+				? (string) $attrs['herdStructuralId']
+				: '';
+			$facts[]    = array(
+				'id'         => $id,
+				'name'       => $name,
+				'path'       => $path,
+				'anchor'     => isset( $attrs['anchor'] ) ? (string) $attrs['anchor'] : '',
+				'visibility' => $visibility,
+				'hash'       => hash( 'sha256', $name . '|' . (string) wp_json_encode( $data ) ),
+			);
 		}
-		herd_editor_structural_facts( isset( $block['innerBlocks'] ) ? $block['innerBlocks'] : array(), $path, $facts );
+		if ( ! empty( $block['innerBlocks'] ) ) {
+			herd_editor_structural_facts( $block['innerBlocks'], $visibility_field, $path, $facts );
+		}
 	}
 	return $facts;
 }
 
-/** Issue a signed user/post-bound snapshot of structural facts. */
-function herd_editor_structural_baseline( $post ) {
-	$facts = herd_editor_structural_facts( parse_blocks( (string) $post->post_content ) );
-	$payload = array( 'post' => (int) $post->ID, 'user' => get_current_user_id(), 'facts' => $facts );
-	return base64_encode( wp_json_encode( $payload ) ) . '.' . hash_hmac( 'sha256', wp_json_encode( $payload ), wp_salt( 'auth' ) );
+/**
+ * Pair before/after structural facts without relying on persisted Herd IDs.
+ *
+ * Matching order:
+ * 1. Legacy herdStructuralId (when present on both sides)
+ * 2. Exact (path, name, hash) — untouched blocks stay pinned to their slot
+ * 3. Unique (name, hash) — detects moved/swapped blocks with distinct data
+ * 4. Exact (path, name) — detects in-place field edits without spurious move/remove
+ * 5. Remaining blocks of the same name in document order
+ *
+ * @param array<int, array<string, mixed>> $before Baseline facts.
+ * @param array<int, array<string, mixed>> $after  Submitted facts.
+ * @return array{0: array<int, array{0: int, 1: int}>, 1: array<int, bool>, 2: array<int, bool>}
+ */
+function herd_editor_match_structural_facts( $before, $after ) {
+	$pairs      = array();
+	$used_left  = array();
+	$used_right = array();
+
+	// Pass 1: legacy persisted IDs when both sides still carry them.
+	$right_by_id = array();
+	foreach ( $after as $ri => $fact ) {
+		if ( ! empty( $fact['id'] ) && ! isset( $right_by_id[ $fact['id'] ] ) ) {
+			$right_by_id[ $fact['id'] ] = $ri;
+		}
+	}
+	foreach ( $before as $li => $fact ) {
+		if ( ! empty( $fact['id'] ) && isset( $right_by_id[ $fact['id'] ] ) ) {
+			$ri                 = $right_by_id[ $fact['id'] ];
+			$pairs[]            = array( $li, $ri );
+			$used_left[ $li ]   = true;
+			$used_right[ $ri ]  = true;
+			unset( $right_by_id[ $fact['id'] ] );
+		}
+	}
+
+	// Pass 2: exact (path, name, hash).
+	$right_exact = array();
+	foreach ( $after as $ri => $fact ) {
+		if ( isset( $used_right[ $ri ] ) ) {
+			continue;
+		}
+		$key = $fact['path'] . '|' . $fact['name'] . '|' . (string) ( $fact['hash'] ?? '' );
+		if ( ! isset( $right_exact[ $key ] ) ) {
+			$right_exact[ $key ] = $ri;
+		}
+	}
+	foreach ( $before as $li => $fact ) {
+		if ( isset( $used_left[ $li ] ) ) {
+			continue;
+		}
+		$key = $fact['path'] . '|' . $fact['name'] . '|' . (string) ( $fact['hash'] ?? '' );
+		if ( isset( $right_exact[ $key ] ) ) {
+			$ri                = $right_exact[ $key ];
+			$pairs[]           = array( $li, $ri );
+			$used_left[ $li ]  = true;
+			$used_right[ $ri ] = true;
+			unset( $right_exact[ $key ] );
+		}
+	}
+
+	// Pass 3: unique (name, hash) to catch reordered/swapped blocks.
+	$left_hashes  = array();
+	$right_hashes = array();
+	foreach ( $before as $li => $fact ) {
+		if ( ! isset( $used_left[ $li ] ) && ! empty( $fact['hash'] ) ) {
+			$left_hashes[ $fact['name'] . '|' . $fact['hash'] ][] = $li;
+		}
+	}
+	foreach ( $after as $ri => $fact ) {
+		if ( ! isset( $used_right[ $ri ] ) && ! empty( $fact['hash'] ) ) {
+			$right_hashes[ $fact['name'] . '|' . $fact['hash'] ][] = $ri;
+		}
+	}
+	foreach ( $left_hashes as $key => $lis ) {
+		if ( 1 === count( $lis ) && isset( $right_hashes[ $key ] ) && 1 === count( $right_hashes[ $key ] ) ) {
+			$li                = $lis[0];
+			$ri                = $right_hashes[ $key ][0];
+			$pairs[]           = array( $li, $ri );
+			$used_left[ $li ]  = true;
+			$used_right[ $ri ] = true;
+		}
+	}
+
+	// Pass 4: exact (path, name) for in-place content edits.
+	$right_slot = array();
+	foreach ( $after as $ri => $fact ) {
+		if ( ! isset( $used_right[ $ri ] ) ) {
+			$right_slot[ $fact['path'] . '|' . $fact['name'] ] = $ri;
+		}
+	}
+	foreach ( $before as $li => $fact ) {
+		if ( isset( $used_left[ $li ] ) ) {
+			continue;
+		}
+		$key = $fact['path'] . '|' . $fact['name'];
+		if ( isset( $right_slot[ $key ] ) ) {
+			$ri                = $right_slot[ $key ];
+			$pairs[]           = array( $li, $ri );
+			$used_left[ $li ]  = true;
+			$used_right[ $ri ] = true;
+			unset( $right_slot[ $key ] );
+		}
+	}
+
+	// Pass 5: remaining same-name blocks in document order.
+	$right_by_name = array();
+	foreach ( $after as $ri => $fact ) {
+		if ( ! isset( $used_right[ $ri ] ) ) {
+			$right_by_name[ $fact['name'] ][] = $ri;
+		}
+	}
+	foreach ( $before as $li => $fact ) {
+		if ( isset( $used_left[ $li ] ) || empty( $right_by_name[ $fact['name'] ] ) ) {
+			continue;
+		}
+		$ri                = array_shift( $right_by_name[ $fact['name'] ] );
+		$pairs[]           = array( $li, $ri );
+		$used_left[ $li ]  = true;
+		$used_right[ $ri ] = true;
+	}
+
+	return array( $pairs, $used_left, $used_right );
 }
 
-/** Validate a supplied baseline and reject policy-prohibited changes. */
-function herd_editor_validate_structural_change( $post, $content, $token ) {
-	$parts = explode( '.', (string) $token, 2 );
+/**
+ * Issue a signed user/post-bound snapshot of compact structural facts.
+ *
+ * @param WP_Post    $post   Post being edited.
+ * @param array|null $blocks Optional pre-parsed blocks for $post->post_content.
+ * @return string
+ */
+function herd_editor_structural_baseline( $post, $blocks = null ) {
+	static $memo = array();
+	$user_id     = get_current_user_id();
+	$cache_key   = (int) $post->ID . ':' . $user_id . ':' . md5( (string) $post->post_content );
+	if ( isset( $memo[ $cache_key ] ) ) {
+		return $memo[ $cache_key ];
+	}
+	$visibility_field   = (string) apply_filters( 'herd_editor_structural_visibility_field', herd_editor_visibility_field(), $post );
+	$parsed             = is_array( $blocks ) ? $blocks : parse_blocks( (string) $post->post_content );
+	$facts              = herd_editor_structural_facts( $parsed, $visibility_field );
+	$payload            = array(
+		'v'     => 2,
+		'post'  => (int) $post->ID,
+		'user'  => $user_id,
+		'facts' => $facts,
+	);
+	$json               = (string) wp_json_encode( $payload );
+	$memo[ $cache_key ] = base64_encode( $json ) . '.' . hash_hmac( 'sha256', $json, wp_salt( 'auth' ) );
+	return $memo[ $cache_key ];
+}
+
+/**
+ * Validate a supplied baseline and reject policy-prohibited changes.
+ *
+ * @param WP_Post    $post    Post being saved.
+ * @param string     $content Submitted post content.
+ * @param string     $token   Signed structural baseline token.
+ * @param array|null $blocks  Optional pre-parsed blocks for $content.
+ * @return string Error message, or empty string when valid.
+ */
+function herd_editor_validate_structural_change( $post, $content, $token, $blocks = null ) {
+	$parts   = explode( '.', (string) $token, 2 );
 	$encoded = base64_decode( $parts[0], true );
 	if ( false === $encoded ) {
 		$encoded = '';
 	}
-	if ( 2 !== count( $parts ) || ! hash_equals( hash_hmac( 'sha256', $encoded, wp_salt( 'auth' ) ), $parts[1] ) ) { return __( 'The structural baseline has expired. Reload before saving.', 'herd-editor' );
+	if ( 2 !== count( $parts ) || ! hash_equals( hash_hmac( 'sha256', $encoded, wp_salt( 'auth' ) ), $parts[1] ) ) {
+		return __( 'The structural baseline has expired. Reload before saving.', 'herd-editor' );
 	}
-	$baseline = json_decode( base64_decode( $parts[0], true ), true );
-	if ( ! is_array( $baseline ) || (int) ( $baseline['post'] ?? 0 ) !== (int) $post->ID || (int) ( $baseline['user'] ?? 0 ) !== get_current_user_id() ) { return __( 'The structural baseline does not belong to this editor session.', 'herd-editor' );
-	}
-	$before = (array) ( $baseline['facts'] ?? array() );
-	$after = herd_editor_structural_facts( parse_blocks( (string) $content ) );
-	/* Legacy documents receive IDs on their first Herd save. There is no stable
-	 * identity to compare during that one migration save; later saves are fully
-	 * enforced from the serialized IDs. */
-	if ( empty( $before ) ) {
-		return '';
+	$baseline = json_decode( $encoded, true );
+	if ( ! is_array( $baseline ) || (int) ( $baseline['post'] ?? 0 ) !== (int) $post->ID || (int) ( $baseline['user'] ?? 0 ) !== get_current_user_id() ) {
+		return __( 'The structural baseline does not belong to this editor session.', 'herd-editor' );
 	}
 	$policy = herd_editor_structural_policy( $post );
+	$has_restrictions = ! empty( $policy['blocks'] )
+		|| empty( $policy['insert'] )
+		|| empty( $policy['remove'] )
+		|| empty( $policy['duplicate'] )
+		|| empty( $policy['move'] )
+		|| empty( $policy['anchor'] )
+		|| empty( $policy['visibility'] );
+	if ( ! $has_restrictions ) {
+		return '';
+	}
 	$visibility_field = (string) apply_filters( 'herd_editor_structural_visibility_field', herd_editor_visibility_field(), $post );
-	$allowed = function( $action, $fact ) use ( $policy ) {
-		if ( empty( $policy[ $action ] ) ) { return false;
+	$raw_before       = isset( $baseline['facts'] ) && is_array( $baseline['facts'] ) ? $baseline['facts'] : array();
+	$before           = array();
+	foreach ( $raw_before as $key => $fact ) {
+		if ( ! is_array( $fact ) ) {
+			continue;
+		}
+		// Normalize v1 tokens (which stored id as array key and full data array in visibility) alongside v2 tokens.
+		$fact_visibility = $fact['visibility'] ?? null;
+		if ( is_array( $fact_visibility ) ) {
+			$fact_visibility = '' !== $visibility_field && array_key_exists( $visibility_field, $fact_visibility ) ? $fact_visibility[ $visibility_field ] : null;
+		}
+		$before[] = array(
+			'id'         => isset( $fact['id'] ) ? (string) $fact['id'] : ( is_string( $key ) ? $key : '' ),
+			'name'       => (string) ( $fact['name'] ?? '' ),
+			'path'       => (string) ( $fact['path'] ?? '' ),
+			'anchor'     => (string) ( $fact['anchor'] ?? '' ),
+			'visibility' => $fact_visibility,
+			'hash'       => isset( $fact['hash'] ) ? (string) $fact['hash'] : '',
+		);
+	}
+	$parsed_after = is_array( $blocks ) ? $blocks : parse_blocks( (string) $content );
+	$after        = herd_editor_structural_facts( $parsed_after, $visibility_field );
+	$allowed      = function ( $action, $fact ) use ( $policy ) {
+		if ( empty( $policy[ $action ] ) ) {
+			return false;
 		}
 		$name_policy = isset( $policy['blocks'][ $fact['name'] ] ) && is_array( $policy['blocks'][ $fact['name'] ] ) ? $policy['blocks'][ $fact['name'] ] : array();
 		return ! isset( $name_policy[ $action ] ) || (bool) $name_policy[ $action ];
 	};
-	foreach ( $before as $id => $fact ) {
-		if ( ! isset( $after[ $id ] ) && ! $allowed( 'remove', $fact ) ) { return __( 'Removing this block is not permitted in Herd Editor.', 'herd-editor' );
-		}
-		if ( isset( $after[ $id ] ) ) {
-			$next = $after[ $id ];
-			if ( $next['name'] !== $fact['name'] && ! $allowed( 'move', $fact ) ) { return __( 'Changing the block structure is not permitted in Herd Editor.', 'herd-editor' );
-			}
-			if ( $next['path'] !== $fact['path'] && ! $allowed( 'move', $fact ) ) { return __( 'Moving this block is not permitted in Herd Editor.', 'herd-editor' );
-			}
-			if ( $next['anchor'] !== $fact['anchor'] && ! $allowed( 'anchor', $fact ) ) { return __( 'Changing block anchors is not permitted in Herd Editor.', 'herd-editor' );
-			}
-			if ( $visibility_field && ( $next['visibility'][ $visibility_field ] ?? null ) !== ( $fact['visibility'][ $visibility_field ] ?? null ) && ! $allowed( 'visibility', $fact ) ) { return __( 'Changing block visibility is not permitted in Herd Editor.', 'herd-editor' );
-			}
+
+	list( $pairs, $used_left, $used_right ) = herd_editor_match_structural_facts( $before, $after );
+	foreach ( $before as $li => $fact ) {
+		if ( ! isset( $used_left[ $li ] ) && ! $allowed( 'remove', $fact ) ) {
+			return __( 'Removing this block is not permitted in Herd Editor.', 'herd-editor' );
 		}
 	}
-	foreach ( $after as $id => $fact ) { if ( ! isset( $before[ $id ] ) && ! $allowed( 'insert', $fact ) ) { return __( 'Adding blocks is not permitted in Herd Editor.', 'herd-editor' );
+	foreach ( $after as $ri => $fact ) {
+		if ( ! isset( $used_right[ $ri ] ) && ! $allowed( 'insert', $fact ) ) {
+			return __( 'Adding blocks is not permitted in Herd Editor.', 'herd-editor' );
+		}
 	}
+	foreach ( $pairs as $pair ) {
+		$fact = $before[ $pair[0] ];
+		$next = $after[ $pair[1] ];
+		if ( $next['name'] !== $fact['name'] && ! $allowed( 'move', $fact ) ) {
+			return __( 'Changing the block structure is not permitted in Herd Editor.', 'herd-editor' );
+		}
+		if ( $next['path'] !== $fact['path'] && ! $allowed( 'move', $fact ) ) {
+			return __( 'Moving this block is not permitted in Herd Editor.', 'herd-editor' );
+		}
+		if ( $next['anchor'] !== $fact['anchor'] && ! $allowed( 'anchor', $fact ) ) {
+			return __( 'Changing block anchors is not permitted in Herd Editor.', 'herd-editor' );
+		}
+		if ( $visibility_field && $next['visibility'] !== $fact['visibility'] && ! $allowed( 'visibility', $fact ) ) {
+			return __( 'Changing block visibility is not permitted in Herd Editor.', 'herd-editor' );
+		}
 	}
 	return '';
 }
@@ -666,23 +898,24 @@ function herd_editor_normalize_saved_blocks_callback( $matches ) {
 
 /** Validate all ACF block values, including forms that Herd has not mounted. */
 function herd_editor_validate_document_acf( $content, $client_ids = array() ) {
-	$blocks = array();
 	$all_blocks = array();
-	$tree = parse_blocks( (string) $content );
-	herd_editor_acf_blocks_from_tree( $tree, $blocks );
+	$tree       = parse_blocks( (string) $content );
 	herd_editor_blocks_from_tree( $tree, $all_blocks );
 	$errors = array();
 	if ( ! function_exists( 'acf_get_block_fields' ) || ! function_exists( 'acf_validate_value' ) || ! function_exists( 'acf_setup_meta' ) ) {
 		return $errors;
 	}
-	foreach ( $blocks as $index => $block ) {
-		$document_index = array_search( $block, $all_blocks, true );
+	foreach ( $all_blocks as $document_index => $block ) {
+		$block_name = isset( $block['blockName'] ) ? (string) $block['blockName'] : '';
+		if ( 0 !== strpos( $block_name, 'acf/' ) ) {
+			continue;
+		}
 		/* The document under validation has not been through content_save_pre, so
 		 * its blocks still carry whatever the browser last wrote — for an edited
 		 * block, field keys over the flat data it was loaded with. Handed to ACF
 		 * mixed, a filled repeater reads as empty and reports itself required. */
 		$data   = isset( $block['attrs']['data'] ) && is_array( $block['attrs']['data'] ) ? herd_editor_normalize_acf_block_data( $block['attrs']['data'] ) : array();
-		$fields = (array) acf_get_block_fields( array( 'name' => $block['blockName'], 'data' => $data ) );
+		$fields = (array) acf_get_block_fields( array( 'name' => $block_name, 'data' => $data ) );
 		if ( ! $fields ) { continue; }
 		/* ACF caches loaded values under "{$post_id}:{$field_name}", repeater
 		 * sub-values included, and acf_reset_meta() does not clear that store — so
@@ -748,14 +981,14 @@ function herd_editor_validate_document_editorial( $content, $client_ids = array(
 			}
 		} else { $anchors[ $anchor ] = $id; }
 	}
+	$visibility_field = herd_editor_visibility_field();
 	foreach ( (array) ( $rules['requiredSections'] ?? array() ) as $rule ) {
 		$rule = is_string( $rule ) ? array( 'block' => $rule ) : (array) $rule;
 		$name = isset( $rule['block'] ) ? (string) $rule['block'] : '';
 		$visible = ! empty( $rule['visible'] );
-		$matches = array_filter( $flat, function( $block ) use ( $name, $visible ) {
+		$matches = array_filter( $flat, function( $block ) use ( $name, $visible, $visibility_field ) {
 			if ( $name !== (string) ( $block['blockName'] ?? '' ) ) { return false; }
-			$field = herd_editor_visibility_field();
-			return ! $visible || ! $field || empty( $block['attrs']['data'][ $field ] );
+			return ! $visible || ! $visibility_field || empty( $block['attrs']['data'][ $visibility_field ] );
 		} );
 		if ( ! $matches && $name ) {
 			$results[] = array(
@@ -772,14 +1005,15 @@ function herd_editor_validate_document_editorial( $content, $client_ids = array(
 	$relationship_fields = array_filter( array_map( 'sanitize_key', (array) ( $rules['relationshipFields'] ?? array() ) ) );
 	$link_fields = array_filter( array_map( 'sanitize_key', (array) ( $rules['internalLinkFields'] ?? array() ) ) );
 	$resolved_links = array();
+	$home           = wp_parse_url( home_url( '/' ) );
+	$home_host      = is_array( $home ) && isset( $home['host'] ) ? $home['host'] : '';
 	foreach ( $flat as $index => $block ) {
 		$data = (array) ( $block['attrs']['data'] ?? array() );
 		foreach ( $link_fields as $field ) {
 			$value = $data[ $field ] ?? '';
 			$url = is_array( $value ) ? (string) ( $value['url'] ?? '' ) : (string) $value;
 			$parts = $url ? wp_parse_url( $url ) : false;
-			$home = wp_parse_url( home_url( '/' ) );
-			$internal = $parts && ( empty( $parts['host'] ) || ( $home['host'] ?? '' ) === $parts['host'] );
+			$internal = $parts && ( empty( $parts['host'] ) || $home_host === $parts['host'] );
 			if ( ! $internal || ! empty( $parts['query'] ) || empty( $parts['path'] ) || '/' === $parts['path'] ) { continue; }
 			$target = empty( $parts['host'] ) ? home_url( $parts['path'] ) : $url;
 			if ( ! array_key_exists( $target, $resolved_links ) ) {
@@ -1219,14 +1453,32 @@ function herd_editor_ajax_revisions() {
 	if ( ! $post || ! herd_editor_supports_post( $post ) ) { wp_send_json_error( array( 'message' => __( 'You cannot view these revisions.', 'herd-editor' ) ), 403 );
 	}
 	check_ajax_referer( 'herd_editor_revisions_' . $post_id, 'nonce' );
-	$revisions = array_map( function( $revision ) {
-		return array(
-			'id' => (int) $revision->ID,
-			'date' => get_the_modified_date( '', $revision ),
-			'author' => get_the_author_meta( 'display_name', $revision->post_author ),
-			'nativeUrl' => admin_url( 'revision.php?revision=' . (int) $revision->ID ),
-		);
-	}, wp_get_post_revisions( $post_id ) );
+	$raw_revisions = wp_get_post_revisions(
+		$post_id,
+		array(
+			'posts_per_page'         => 50,
+			'no_found_rows'          => true,
+			'update_post_meta_cache' => false,
+			'update_post_term_cache' => false,
+		)
+	);
+	$author_ids    = array_values( array_unique( array_filter( array_map( static function ( $rev ) {
+		return (int) $rev->post_author;
+	}, $raw_revisions ) ) ) );
+	if ( $author_ids && function_exists( 'cache_users' ) ) {
+		cache_users( $author_ids );
+	}
+	$revisions = array_map(
+		function ( $revision ) {
+			return array(
+				'id'        => (int) $revision->ID,
+				'date'      => get_the_modified_date( '', $revision ),
+				'author'    => get_the_author_meta( 'display_name', (int) $revision->post_author ),
+				'nativeUrl' => admin_url( 'revision.php?revision=' . (int) $revision->ID ),
+			);
+		},
+		$raw_revisions
+	);
 	wp_send_json_success( array( 'revisions' => array_values( $revisions ) ) );
 }
 add_action( 'wp_ajax_herd_editor_revisions', 'herd_editor_ajax_revisions' );
@@ -1478,11 +1730,17 @@ function herd_editor_hidden_inserter_blocks() {
  * @return true|false|string[]
  */
 function herd_editor_allowed_block_types( $post ) {
-	if ( ! class_exists( 'WP_Block_Editor_Context' ) || ! function_exists( 'get_block_editor_settings' ) ) {
+	if ( ! class_exists( 'WP_Block_Editor_Context' ) ) {
 		return true;
 	}
-	$settings = get_block_editor_settings( array(), new WP_Block_Editor_Context( array( 'post' => $post ) ) );
-	return isset( $settings['allowedBlockTypes'] ) ? $settings['allowedBlockTypes'] : true;
+	$context = new WP_Block_Editor_Context( array( 'post' => $post ) );
+	/*
+	 * Apply core's `allowed_block_types_all` filter directly instead of calling
+	 * `get_block_editor_settings()`, which computes theme.json Global Styles,
+	 * patterns, palettes, and all block editor settings on every Herd load.
+	 */
+	// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- core's own filter.
+	return apply_filters( 'allowed_block_types_all', true, $context );
 }
 
 /** Return ACF's persistence mode without assuming a particular ACF release. */
@@ -1500,17 +1758,21 @@ function herd_editor_acf_storage_mode( $name ) {
 /**
  * What the editor needs to know about every block it might meet.
  *
- * Every registered block, plus any name present in the document that is no
- * longer registered -- so a block Herd cannot edit is still described well
- * enough to be preserved and explained rather than silently dropped.
+ * Every registered `acf/*` block (which the inserter can offer), plus any other
+ * block name actually present in the document -- including unregistered ones so
+ * a block Herd cannot edit is still described well enough to be preserved and
+ * explained rather than silently dropped. Unused core blocks are omitted to keep
+ * boot payloads and icon sanitization lean.
  *
  * @param string       $content Post content, parsed for block names.
  * @param WP_Post|null $post    Post being edited, for the eligibility policy.
+ * @param array|null   $blocks  Optional pre-parsed block tree.
  * @return array<string,array>
  */
-function herd_editor_block_metadata( $content, $post = null ) {
-	$names = array();
-	herd_editor_collect_block_names( parse_blocks( $content ), $names );
+function herd_editor_block_metadata( $content, $post = null, $blocks = null ) {
+	$names  = array();
+	$parsed = is_array( $blocks ) ? $blocks : parse_blocks( $content );
+	herd_editor_collect_block_names( $parsed, $names );
 	$registry = WP_Block_Type_Registry::get_instance();
 	$result = array();
 	$groups = herd_editor_block_groups( $post );
@@ -1521,7 +1783,9 @@ function herd_editor_block_metadata( $content, $post = null ) {
 	$allowed = $post instanceof WP_Post ? herd_editor_allowed_block_types( $post ) : true;
 	$hidden_inserter_blocks = herd_editor_hidden_inserter_blocks();
 	foreach ( array_keys( $registered ) as $name ) {
-		$names[ $name ] = true;
+		if ( 0 === strpos( $name, 'acf/' ) ) {
+			$names[ $name ] = true;
+		}
 	}
 	foreach ( array_keys( $names ) as $name ) {
 		$type = $registry->get_registered( $name );
@@ -1730,6 +1994,9 @@ function herd_editor_is_herd_screen() {
 function herd_editor_register_screen() {
 	global $herd_editor_screen_hook;
 	$herd_editor_screen_hook = add_submenu_page( null, __( 'Herd Editor', 'herd-editor' ), __( 'Herd Editor', 'herd-editor' ), 'edit_posts', 'herd-editor', 'herd_editor_render_screen' );
+	if ( $herd_editor_screen_hook ) {
+		add_action( 'load-' . $herd_editor_screen_hook, 'herd_editor_sync_cross_origin_isolation', 5 );
+	}
 }
 add_action( 'admin_menu', 'herd_editor_register_screen' );
 
@@ -1964,6 +2231,9 @@ function herd_editor_enqueue_assets() {
 		'before'
 	);
 	$post_type_object = get_post_type_object( $post->post_type );
+	$parsed_blocks    = parse_blocks( (string) $post->post_content );
+	/* Warm the request-level baseline cache once so herd-editor-screen.php reuses it. */
+	herd_editor_structural_baseline( $post, $parsed_blocks );
 	wp_add_inline_script(
 		'herd-editor-screen',
 		'window.HerdEditor = ' . wp_json_encode(
@@ -1971,7 +2241,6 @@ function herd_editor_enqueue_assets() {
 				'postId' => $post->ID,
 				'postType' => $post->post_type,
 				'templateLock' => $post_type_object ? $post_type_object->template_lock : false,
-				'postContent' => $post->post_content,
 				'blockEditorUrl' => herd_editor_native_url( $post->ID, 'block' ),
 				/*
 				 * Empty where nothing can honour it: without the Classic Editor
@@ -1979,7 +2248,7 @@ function herd_editor_enqueue_assets() {
 				 * link that opens the block editor is worse than no link.
 				 */
 				'classicEditorUrl' => class_exists( 'Classic_Editor' ) ? herd_editor_native_url( $post->ID, 'classic' ) : '',
-				'blockTypes' => herd_editor_block_metadata( $post->post_content, $post ),
+				'blockTypes' => herd_editor_block_metadata( $post->post_content, $post, $parsed_blocks ),
 				'blockGroupOrder' => herd_editor_block_group_order( $post ),
 				'favoriteBlockNames' => array_values( array_filter( (array) get_user_meta( get_current_user_id(), 'herd_editor_favorite_blocks', true ), 'is_string' ) ),
 				'favoriteBlocksNonce' => wp_create_nonce( 'herd_editor_favorite_blocks' ),
@@ -2009,15 +2278,14 @@ function herd_editor_enqueue_assets() {
 				/* A post.php redirect with a message is a confirmed native save. */
 				'successfulSave' => ! empty( $_GET['message'] ), // phpcs:ignore WordPress.Security.NonceVerification.Recommended
 				'saveMarker' => (string) get_post_modified_time( 'U', true, $post ),
-				'icons' => herd_editor_icon_set(),
+				'iconsUrl' => herd_editor_icons_url(),
 				/* The field name that means "hidden", or '' where the site has none. */
 				'visibilityField' => herd_editor_visibility_field(),
 				'previewNonce' => wp_create_nonce( 'herd_editor_preview_' . $post->ID ),
 				'previewContext' => array( 'postType' => $post->post_type, 'theme' => wp_get_theme()->get( 'Version' ) ),
 				'revisionsNonce' => wp_create_nonce( 'herd_editor_revisions_' . $post->ID ),
 				'structuralPolicy' => herd_editor_structural_policy( $post ),
-				'structuralBaseline' => herd_editor_structural_baseline( $post ),
-				'acfFields' => herd_editor_search_fields( $post->post_content ),
+				'acfFields' => herd_editor_search_fields( $post->post_content, $parsed_blocks ),
 				'duplicationProfiles' => herd_editor_duplication_profiles(),
 				'editorialRules' => (array) apply_filters( 'herd_editor_editorial_rules', array() ),
 				'siteUrl' => home_url( '/' ),
@@ -2205,6 +2473,10 @@ add_action( 'admin_print_styles', 'herd_editor_suppress_theme_styles', 19 );
  * @return array<string,array<string,bool>> Tag name to allowed attributes.
  */
 function herd_editor_svg_tags() {
+	static $tags = null;
+	if ( null !== $tags ) {
+		return $tags;
+	}
 	$common = array_fill_keys(
 		array(
 			'xmlns', 'viewbox', 'width', 'height', 'class', 'role', 'focusable',
@@ -2229,7 +2501,7 @@ function herd_editor_svg_tags() {
 		'polyline' => array( 'points' => true ),
 		'polygon'  => array( 'points' => true ),
 	);
-	$tags = array();
+	$tags   = array();
 	foreach ( $shapes as $tag => $extra ) {
 		$tags[ $tag ] = array_merge( $common, $extra );
 	}
@@ -2362,6 +2634,16 @@ function herd_editor_icon_set() {
 	 * @param array $icons Icon name to inline SVG markup.
 	 */
 	$icons = (array) apply_filters( 'herd_editor_icons', array() );
+	if ( empty( $icons ) ) {
+		return array();
+	}
+
+	$hash      = md5( (string) wp_json_encode( $icons ) );
+	$cache_key = 'herd_editor_icons_' . $hash;
+	$cached    = wp_cache_get( $cache_key, 'herd_editor' );
+	if ( is_array( $cached ) ) {
+		return $cached;
+	}
 
 	/*
 	 * The editor inserts these with `innerHTML`, so they go through the same
@@ -2370,19 +2652,65 @@ function herd_editor_icon_set() {
 	 * only as safe as whatever last wrote to it. Anything that survives
 	 * `wp_kses()` as an empty string is dropped rather than drawn as a hole.
 	 */
+	$tags = herd_editor_svg_tags();
 	$safe = array();
 	foreach ( $icons as $name => $icon ) {
 		if ( ! is_string( $icon ) ) {
 			continue;
 		}
-		$svg = trim( wp_kses( $icon, herd_editor_svg_tags() ) );
+		$svg = trim( wp_kses( $icon, $tags ) );
 		if ( '' !== $svg ) {
 			$safe[ $name ] = $svg;
 		}
 	}
 
+	wp_cache_set( $cache_key, $safe, 'herd_editor', HOUR_IN_SECONDS );
 	return $safe;
 }
+
+/**
+ * Cacheable URL for lazy-loading the sanitized icon set on first ACF form open.
+ *
+ * Returns an empty string when the site has not registered any icons via
+ * `herd_editor_icons`, so zero requests are made on sites without an icon set.
+ *
+ * @return string
+ */
+function herd_editor_icons_url() {
+	if ( ! has_filter( 'herd_editor_icons' ) ) {
+		return '';
+	}
+	$icons = (array) apply_filters( 'herd_editor_icons', array() );
+	if ( empty( $icons ) ) {
+		return '';
+	}
+	$version = substr( md5( (string) wp_json_encode( array_keys( $icons ) ) . '|' . count( $icons ) . '|' . wp_get_theme()->get( 'Version' ) ), 0, 12 );
+	return add_query_arg(
+		array(
+			'action'   => 'herd_editor_icons',
+			'v'        => $version,
+			'_wpnonce' => wp_create_nonce( 'herd_editor_icons' ),
+		),
+		admin_url( 'admin-ajax.php' )
+	);
+}
+
+/**
+ * Serve the sanitized SVG icon set for browser caching outside the editor HTML.
+ *
+ * @return void
+ */
+function herd_editor_ajax_icons() {
+	check_ajax_referer( 'herd_editor_icons' );
+	if ( ! current_user_can( 'edit_posts' ) ) {
+		wp_send_json_error( array( 'message' => __( 'You are not allowed to view editor icons.', 'herd-editor' ) ), 403 );
+	}
+	if ( ! headers_sent() ) {
+		header( 'Cache-Control: private, max-age=86400' );
+	}
+	wp_send_json_success( array( 'icons' => herd_editor_icon_set() ) );
+}
+add_action( 'wp_ajax_herd_editor_icons', 'herd_editor_ajax_icons' );
 
 /**
  * Build rich text fields lazily inside Herd.

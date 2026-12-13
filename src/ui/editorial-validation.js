@@ -33,9 +33,11 @@ function blockIsHidden( block, field ) { return !!field && [ true, 1, '1' ].incl
 
 /** Lightweight checks. More site-specific checks arrive as server results on publish. */
 export function validateEditorialDocument( blocks, config = {} ) {
+	const flat = collectBlocks( blocks );
 	const results = [];
 	const seenAnchors = new Map();
-	for ( const block of collectBlocks( blocks ) ) {
+	const internalLinkFields = ruleList( config.editorialRules, 'internalLinkFields' );
+	for ( const block of flat ) {
 		const anchor = anchorOf( block );
 		if ( anchor ) {
 			const previous = seenAnchors.get( anchor );
@@ -50,16 +52,14 @@ export function validateEditorialDocument( blocks, config = {} ) {
 			const image = typeof value === 'object' && value ? value : null;
 			if ( image && ! image.alt && ! image.alt_text ) results.push( editorialResult( { ruleId: 'missing-alt', severity: 'warning', blockId: block.clientId, field, message: 'This meaningful image has no alternative text.', help: 'Describe the image’s purpose for people who cannot see it.' } ) );
 		}
-	}
-	for ( const rule of ruleList( config.editorialRules, 'requiredSections' ).map( sectionRule ) ) {
-		const matches = collectBlocks( blocks ).filter( ( block ) => block.name === rule.block );
-		if ( !matches.length || ( rule.visible && !matches.some( ( block ) => !blockIsHidden( block, config.visibilityField ) ) ) ) results.push( editorialResult( { ruleId: 'required-section', severity: 'error', message: rule.visible ? `A visible ${ rule.block.replace( /^acf\//, '' ) } section is required.` : `A ${ rule.block.replace( /^acf\//, '' ) } section is required.`, help: 'Add the required section or make an existing one visible.' } ) );
-	}
-	for ( const block of collectBlocks( blocks ) ) {
-		for ( const field of ruleList( config.editorialRules, 'internalLinkFields' ) ) {
+		for ( const field of internalLinkFields ) {
 			const url = linkUrl( block.attributes?.data?.[ field ] );
 			if ( url && isInternalUrl( url, config.siteUrl ) && !/^https?:|^\//.test( url ) ) results.push( editorialResult( { ruleId: 'invalid-internal-link', severity: 'warning', blockId: block.clientId, field, message: 'This internal link is not a valid URL.', help: 'Choose a published page or enter a valid internal URL.' } ) );
 		}
+	}
+	for ( const rule of ruleList( config.editorialRules, 'requiredSections' ).map( sectionRule ) ) {
+		const matches = flat.filter( ( block ) => block.name === rule.block );
+		if ( !matches.length || ( rule.visible && !matches.some( ( block ) => !blockIsHidden( block, config.visibilityField ) ) ) ) results.push( editorialResult( { ruleId: 'required-section', severity: 'error', message: rule.visible ? `A visible ${ rule.block.replace( /^acf\//, '' ) } section is required.` : `A ${ rule.block.replace( /^acf\//, '' ) } section is required.`, help: 'Add the required section or make an existing one visible.' } ) );
 	}
 	return results;
 }

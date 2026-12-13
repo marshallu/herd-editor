@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
-import { decorateIcons, isIconSelect } from '../src/ui/acf/icons.js';
+import { decorateIcons, ensureIconsLoaded, isIconSelect, resetIconsLoader } from '../src/ui/acf/icons.js';
 
 /*
  * A stand-in for what `mu_icons()` publishes: a flat name-to-markup map. The
@@ -246,4 +246,25 @@ test( 'a duplicated row gets its own label id rather than the original row\'s', 
 	// Each trigger names the label in its own row.
 	assert.equal( first.querySelector( 'label' ).id, labelled[ 0 ] );
 	assert.equal( copy.querySelector( 'label' ).id, labelled[ 1 ] );
+} );
+
+test( 'lazy-loads icons once across concurrent callers and caches them on window.HerdEditor', async () => {
+	resetIconsLoader();
+	globalThis.window = { HerdEditor: { iconsUrl: '/wp-admin/admin-ajax.php?action=herd_editor_icons&v=abc' } };
+	let calls = 0;
+	const fetcher = async () => {
+		calls++;
+		return {
+			json: async () => ( { success: true, data: { icons: { star: '<svg><path/></svg>' } } } ),
+		};
+	};
+	const [ first, second ] = await Promise.all( [ ensureIconsLoaded( fetcher ), ensureIconsLoaded( fetcher ) ] );
+	assert.equal( calls, 1 );
+	assert.equal( first.star, '<svg><path/></svg>' );
+	assert.equal( second.star, '<svg><path/></svg>' );
+	assert.equal( globalThis.window.HerdEditor.icons.star, '<svg><path/></svg>' );
+	// Subsequent call hits the populated map without fetching again.
+	await ensureIconsLoaded( fetcher );
+	assert.equal( calls, 1 );
+	resetIconsLoader();
 } );

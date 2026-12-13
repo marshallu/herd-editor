@@ -6,32 +6,6 @@ export function createClientId() {
 	return `herd-${ Date.now().toString( 36 ) }-${ nextClientId++ }`;
 }
 
-/** An opaque, serialized identity for Herd-managed blocks. It is intentionally
- * unrelated to the ephemeral clientId used by React. */
-export function createStructuralId() {
-	if ( globalThis.crypto?.randomUUID ) return `herd-${ globalThis.crypto.randomUUID() }`;
-	return `herd-${ Date.now().toString( 36 ) }-${ Math.random().toString( 36 ).slice( 2 ) }`;
-}
-
-export function ensureStructuralIds( blocks ) {
-	let changed = false;
-	const next = ( blocks || [] ).map( ( block ) => {
-		const children = ensureStructuralIds( block.innerBlocks || [] );
-		const managed = block.name?.startsWith( 'acf/' );
-		const needsId = managed && !/^[a-z0-9-]{12,}$/i.test( String( block.attributes?.herdStructuralId || '' ) );
-		if ( !needsId && children === block.innerBlocks ) return block;
-		changed = true;
-		return {
-			...block,
-			attributes: needsId ? { ...block.attributes, herdStructuralId: createStructuralId() } : block.attributes,
-			innerBlocks: children,
-			changed: block.changed || needsId || children !== block.innerBlocks,
-			attributesChanged: block.attributesChanged || needsId,
-		};
-	} );
-	return changed ? next : blocks;
-}
-
 function attributesFromToken( token ) {
 	if ( ! token.attrsSource ) return {};
 	try { return JSON.parse( token.attrsSource.trim() ); } catch { return {}; }
@@ -187,13 +161,18 @@ function mapTree( blocks, clientId, transform ) {
 export function replaceAttributes( blocks, clientId, attributes ) {
 	return mapTree( blocks, clientId, ( block ) => {
 		const merged = { ...block.attributes, ...attributes };
+		delete merged.herdStructuralId;
 		for ( const key of Object.keys( attributes ) ) if ( attributes[ key ] === undefined ) delete merged[ key ];
 		return { ...block, attributes: merged, changed: true, attributesChanged: true };
 	} ).blocks;
 }
 
 export function replaceAttributesExact( blocks, clientId, attributes ) {
-	return mapTree( blocks, clientId, ( block ) => ( { ...block, attributes: { ...( attributes || {} ) }, changed: true, attributesChanged: true } ) ).blocks;
+	return mapTree( blocks, clientId, ( block ) => {
+		const next = { ...( attributes || {} ) };
+		delete next.herdStructuralId;
+		return { ...block, attributes: next, changed: true, attributesChanged: true };
+	} ).blocks;
 }
 
 export function replaceBlockBody( blocks, clientId, body ) {
@@ -204,21 +183,23 @@ export function replaceBlockBody( blocks, clientId, body ) {
 }
 
 /**
- * Copy a block, minus its anchor.
+ * Copy a block, minus its anchor (and any legacy Herd-only attribute).
  *
  * WordPress carries the anchor into a duplicate, which puts the same `id` on two
  * elements and leaves the second jump link dead. An anchor is a unique address by
  * definition, so a copy starts without one and the author names it deliberately.
  *
- * The `changed` flag is only raised when there was an anchor to drop. A clone that
- * is otherwise untouched still re-serializes byte-for-byte from `source`, which is
- * what keeps duplicating a block from quietly rewriting its markup.
+ * The `changed` flag is only raised when an attribute had to be dropped. A clone
+ * that is otherwise untouched still re-serializes byte-for-byte from `source`,
+ * which is what keeps duplicating a block from quietly rewriting its markup.
  */
 export function cloneBlock( block ) {
 	const attributes = structuredClone( block.attributes || {} );
 	const hadAnchor = 'anchor' in attributes;
+	const hadLegacyId = 'herdStructuralId' in attributes;
 	delete attributes.anchor;
-	if ( block.name?.startsWith( 'acf/' ) ) attributes.herdStructuralId = createStructuralId();
+	delete attributes.herdStructuralId;
+	const stripped = hadAnchor || hadLegacyId;
 	const innerBlocks = ( block.innerBlocks || [] ).map( cloneBlock );
 	// A parent that re-serializes from `source` would put a child's anchor back,
 	// so a drop anywhere below has to reach every ancestor of it.
@@ -228,8 +209,8 @@ export function cloneBlock( block ) {
 		clientId: createClientId(),
 		attributes,
 		innerBlocks,
-		changed: block.changed || hadAnchor || droppedBelow,
-		attributesChanged: block.attributesChanged || hadAnchor,
+		changed: block.changed || stripped || droppedBelow,
+		attributesChanged: block.attributesChanged || stripped,
 	};
 }
 

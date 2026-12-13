@@ -1,5 +1,5 @@
-import { PluginMoreMenuItem } from '@wordpress/editor';
-import { createElement, useEffect, useRef } from '@wordpress/element';
+import { PluginMoreMenuItem, PluginPostStatusInfo } from '@wordpress/editor';
+import { Fragment, createElement, useEffect, useRef } from '@wordpress/element';
 import { registerPlugin } from '@wordpress/plugins';
 import { useDispatch, useSelect } from '@wordpress/data';
 
@@ -15,7 +15,16 @@ function Switcher() {
 		for ( const part of window.HerdEditor.blockPath.split( '.' ) ) { block = siblings[ Number( part ) ]; if ( ! block ) return; siblings = block.innerBlocks || []; }
 		if ( block ) { selectBlock( block.clientId ); handledPath.current = true; }
 	}, [ blocks ] );
-	return el( PluginMoreMenuItem, { href: window.HerdEditor.herdUrl }, 'Switch to Herd Editor' );
+	return el(
+		Fragment,
+		null,
+		el( PluginMoreMenuItem, { href: window.HerdEditor.herdUrl }, 'Switch to Herd Editor' ),
+		PluginPostStatusInfo && el(
+			PluginPostStatusInfo,
+			null,
+			el( 'a', { className: 'components-button is-secondary is-compact', href: window.HerdEditor.herdUrl }, 'Switch to Herd Editor' )
+		)
+	);
 }
 
 registerPlugin( 'herd-editor-switcher', { render: Switcher } );

@@ -606,9 +606,7 @@
 	padding: 4px 0;
 }
 
-@each $scope in boxes.$surfaces {
-	@include widths.spans("#{$scope} .herd-repeater tr.acf-row.is-open > td.acf-fields");
-}
+@include widths.spans("#{boxes.$surfaces-scope} .herd-repeater tr.acf-row.is-open > td.acf-fields");
 
 /* ---------- fixed media slots ---------- */
 

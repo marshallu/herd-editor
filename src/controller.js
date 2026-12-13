@@ -3,14 +3,23 @@ import { duplicateWithProfile } from './duplication.js';
 
 export class DocumentController {
 	constructor( blocks, { limit = 50, coalesceMs = 750, now = Date.now } = {} ) {
-		this.history = [ blocks ]; this.index = 0; this.cleanSource = serializeDocument( blocks );
+		this.history = [ blocks ]; this.index = 0;
+		this._cachedBlocks = null; this._cachedSource = '';
+		this.cleanSource = this.serialize();
 		this.limit = limit; this.coalesceMs = coalesceMs; this.now = now; this.lastEdit = null;
 	}
 	get blocks() { return this.history[ this.index ]; }
 	get canUndo() { return this.index > 0; }
 	get canRedo() { return this.index < this.history.length - 1; }
 	get dirty() { return this.serialize() !== this.cleanSource; }
-	serialize() { return serializeDocument( this.blocks ); }
+	serialize() {
+		const current = this.blocks;
+		if ( this._cachedBlocks !== current ) {
+			this._cachedBlocks = current;
+			this._cachedSource = serializeDocument( current );
+		}
+		return this._cachedSource;
+	}
 	commit( blocks, editKey = null ) {
 		if ( blocks === this.blocks ) return this.blocks;
 		const time = this.now();

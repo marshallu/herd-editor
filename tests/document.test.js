@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { changedAttributeIds, cloneBlock, createBlock, ensureStructuralIds, findBlockByClientId, insertBlock, moveBlock, parseDocument, removeBlock, replaceAttributes, replaceAttributesExact, replaceBlockBody, serializeBlockAttributes, serializeDocument } from '../src/document.js';
+import { changedAttributeIds, cloneBlock, createBlock, findBlockByClientId, insertBlock, moveBlock, parseDocument, removeBlock, replaceAttributes, replaceAttributesExact, replaceBlockBody, serializeBlockAttributes, serializeDocument } from '../src/document.js';
 import { DocumentController } from '../src/controller.js';
 
 const source = 'before\n<!-- wp:group {  "className":"wide"  } -->\n<p>A</p>\n<!-- wp:acf/hero {"name":"acf/hero","data":{"title":"A \\"quote\\""}} /-->\n<!-- wp:paragraph --> <p>Child</p> <!-- /wp:paragraph -->\n<!-- /wp:group -->\nafter';
@@ -165,12 +165,18 @@ test( 'a block emptied of every attribute serializes without a JSON payload', ()
 	assert.equal( serializeDocument( cleared ), '<!-- wp:paragraph --><p>Hi</p><!-- /wp:paragraph -->' );
 } );
 
-test( 'legacy ACF blocks gain one opaque structural ID while core blocks stay unchanged', () => {
-	const blocks = parseDocument( '<!-- wp:acf/card {"name":"acf/card","data":{}} /--><!-- wp:paragraph --><p>Hi</p><!-- /wp:paragraph -->' );
-	const identified = ensureStructuralIds( blocks );
-	assert.match( identified[ 0 ].attributes.herdStructuralId, /^herd-/ );
-	assert.equal( identified[ 1 ].attributes.herdStructuralId, undefined );
-	assert.equal( ensureStructuralIds( identified ), identified );
+test( 'editing or duplicating a legacy block strips herdStructuralId without rewriting untouched blocks', () => {
+	const original = '<!-- wp:acf/card {"name":"acf/card","herdStructuralId":"herd-11111111-2222-3333-4444-555555555555","data":{"title":"A"}} /--><!-- wp:acf/hero {"name":"acf/hero","data":{}} /-->';
+	const blocks = parseDocument( original );
+	// Untouched document round-trips byte-for-byte with no injected Herd-only keys.
+	assert.equal( serializeDocument( blocks ), original );
+	const edited = replaceAttributes( blocks, blocks[ 0 ].clientId, { anchor: 'cards' } );
+	assert.equal( 'herdStructuralId' in edited[ 0 ].attributes, false );
+	assert.equal( serializeDocument( edited ).includes( 'herdStructuralId' ), false );
+	const cloned = cloneBlock( blocks[ 0 ] );
+	assert.equal( cloned.changed, true );
+	assert.equal( 'herdStructuralId' in cloned.attributes, false );
+	assert.equal( serializeDocument( [ cloned ] ).includes( 'herdStructuralId' ), false );
 } );
 
 test( 'duplicating a block drops its anchor and leaves the original alone', () => {
@@ -179,7 +185,7 @@ test( 'duplicating a block drops its anchor and leaves the original alone', () =
 	assert.equal( 'anchor' in clone.attributes, false );
 	assert.deepEqual( clone.attributes.data, { title: 'A' } );
 	assert.equal( blocks[ 0 ].attributes.anchor, 'apply' );
-	assert.match( serializeDocument( [ clone ] ), /^<!-- wp:acf\/card {"name":"acf\/card","data":{"title":"A"},"herdStructuralId":"herd-/ );
+	assert.equal( serializeDocument( [ clone ] ), '<!-- wp:acf/card {"name":"acf/card","data":{"title":"A"}} /-->' );
 } );
 
 test( 'a duplicate with no anchor still re-serializes byte for byte', () => {
@@ -194,5 +200,24 @@ test( 'a nested anchor is dropped and its ancestors regenerate to prove it', () 
 	const clone = cloneBlock( parseDocument( original )[ 0 ] );
 	assert.equal( clone.changed, true );
 	assert.equal( serializeDocument( [ clone ] ).includes( 'anchor' ), false );
-	assert.match( serializeDocument( [ clone ] ), /^<!-- wp:group --><!-- wp:acf\/card {"name":"acf\/card","data":{},"herdStructuralId":"herd-/ );
+	assert.equal( serializeDocument( [ clone ] ), '<!-- wp:group --><!-- wp:acf/card {"name":"acf/card","data":{}} /--><!-- /wp:group -->' );
+} );
+
+test( 'controller caches serialized output per blocks snapshot and invalidates on edits and undo', () => {
+	const blocks = parseDocument( '<!-- wp:acf/card {"name":"acf/card","data":{"title":"A"}} /-->' );
+	const controller = new DocumentController( blocks );
+	const first = controller.serialize();
+	assert.equal( controller.serialize(), first );
+	assert.equal( controller._cachedBlocks, controller.blocks );
+	assert.equal( controller.dirty, false );
+
+	controller.replaceAttributes( blocks[ 0 ].clientId, { anchor: 'hero' } );
+	const second = controller.serialize();
+	assert.notEqual( second, first );
+	assert.equal( controller.dirty, true );
+	assert.equal( controller._cachedBlocks, controller.blocks );
+
+	controller.undo();
+	assert.equal( controller.serialize(), first );
+	assert.equal( controller.dirty, false );
 } );

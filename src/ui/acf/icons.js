@@ -47,14 +47,52 @@ const MIN_SPACE = 220;
 const MIN_WIDTH = 232;
 
 let uid = 0;
+let iconsRequest = null;
 
 function iconMap() {
-	const icons = window.HerdEditor?.icons;
+	const icons = typeof window !== 'undefined' ? window.HerdEditor?.icons : null;
 	return icons && typeof icons === 'object' ? icons : {};
 }
 
 export function hasIcons() {
 	return Object.keys( iconMap() ).length > 0;
+}
+
+/**
+ * Lazy-load the sanitized SVG icon set on first ACF block form open.
+ *
+ * Returns immediately when icons are already present (or when the site did not
+ * publish an `iconsUrl`). Concurrent opens share one in-flight request.
+ *
+ * @param {Function} [fetcher] Optional fetch implementation for tests.
+ * @return {Promise<Object>} Resolved icon map.
+ */
+export function ensureIconsLoaded( fetcher = globalThis.fetch ) {
+	if ( hasIcons() ) return Promise.resolve( iconMap() );
+	const url = typeof window !== 'undefined' ? window.HerdEditor?.iconsUrl : '';
+	if ( ! url || typeof fetcher !== 'function' ) return Promise.resolve( {} );
+	if ( ! iconsRequest ) {
+		iconsRequest = Promise.resolve()
+			.then( () => fetcher( url, { credentials: 'same-origin' } ) )
+			.then( ( response ) => response.json() )
+			.then( ( payload ) => {
+				const loaded = payload?.success && payload?.data?.icons && typeof payload.data.icons === 'object' ? payload.data.icons : {};
+				if ( typeof window !== 'undefined' && window.HerdEditor ) {
+					window.HerdEditor.icons = loaded;
+				}
+				return loaded;
+			} )
+			.catch( () => {
+				iconsRequest = null;
+				return {};
+			} );
+	}
+	return iconsRequest;
+}
+
+/** Reset the cached lazy-load promise (intended for tests). */
+export function resetIconsLoader() {
+	iconsRequest = null;
 }
 
 /**

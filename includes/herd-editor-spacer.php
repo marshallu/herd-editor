@@ -69,6 +69,45 @@ function herd_editor_spacer_classes( $style ) {
 }
 
 /**
+ * Whether an ACF field acts as a Herd spacer.
+ *
+ * Recognises both the legacy custom `spacer` type and portable native ACF
+ * `message` fields marked with the `herd-spacer` wrapper class, so themes and
+ * `acf-json` field groups can store standard ACF field types that survive
+ * plugin removal cleanly.
+ *
+ * @param array $field ACF field array.
+ * @return bool
+ */
+function herd_editor_is_spacer_field( $field ) {
+	if ( ! is_array( $field ) || empty( $field['type'] ) ) {
+		return false;
+	}
+	if ( 'spacer' === $field['type'] ) {
+		return true;
+	}
+	if ( 'message' !== $field['type'] ) {
+		return false;
+	}
+	$class = isset( $field['wrapper']['class'] ) ? (string) $field['wrapper']['class'] : '';
+	return (bool) preg_match( '/(^|\s)' . preg_quote( HERD_EDITOR_SPACER_CLASS, '/' ) . '(\s|$)/', $class );
+}
+
+/**
+ * Resolve the spacer style ('blank' or 'line') from a field array.
+ *
+ * @param array $field ACF field array.
+ * @return string
+ */
+function herd_editor_spacer_style( $field ) {
+	if ( isset( $field['herd_spacer_style'] ) && in_array( $field['herd_spacer_style'], array( 'blank', 'line' ), true ) ) {
+		return $field['herd_spacer_style'];
+	}
+	$class = isset( $field['wrapper']['class'] ) ? (string) $field['wrapper']['class'] : '';
+	return false !== strpos( $class, HERD_EDITOR_SPACER_LINE_CLASS ) ? 'line' : 'blank';
+}
+
+/**
  * Mirror the Style setting into the field's wrapper class on save.
  *
  * The setting lives where a setting should — `herd_spacer_style`, drawn by the
@@ -143,11 +182,69 @@ add_filter( 'acf/load_field/type=spacer', 'herd_editor_spacer_load_field' );
  * @return array The field, with nothing left to say.
  */
 function herd_editor_spacer_silence( $field ) {
+	if ( ! herd_editor_is_spacer_field( $field ) ) {
+		return $field;
+	}
 	$field['label']        = '';
 	$field['instructions'] = '';
+	if ( 'message' === ( $field['type'] ?? '' ) ) {
+		$field['message'] = '';
+	}
 	return $field;
 }
 add_filter( 'acf/prepare_field/type=spacer', 'herd_editor_spacer_silence' );
+add_filter( 'acf/prepare_field/type=message', 'herd_editor_spacer_silence' );
+
+/**
+ * Sync the Blank/Line wrapper classes on portable message-backed spacers without
+ * writing custom keys into ACF storage or `acf-json`.
+ *
+ * @param array $field ACF message field array being saved.
+ * @return array
+ */
+function herd_editor_message_spacer_update_field( $field ) {
+	if ( ! herd_editor_is_spacer_field( $field ) ) {
+		return $field;
+	}
+	$style   = herd_editor_spacer_style( $field );
+	$classes = isset( $field['wrapper']['class'] ) ? preg_split( '/\s+/', (string) $field['wrapper']['class'], -1, PREG_SPLIT_NO_EMPTY ) : array();
+	$classes = array_values( array_diff( $classes, array( HERD_EDITOR_SPACER_CLASS, HERD_EDITOR_SPACER_LINE_CLASS ) ) );
+	$classes = array_merge( $classes, herd_editor_spacer_classes( $style ) );
+
+	$field['wrapper']['class'] = implode( ' ', array_unique( $classes ) );
+	unset( $field['herd_spacer_style'] );
+	return $field;
+}
+add_filter( 'acf/update_field/type=message', 'herd_editor_message_spacer_update_field' );
+
+/**
+ * Draw the Blank/Line style control under Presentation for message-backed spacers.
+ *
+ * @param array $field ACF message field array.
+ * @return void
+ */
+function herd_editor_message_spacer_presentation_settings( $field ) {
+	if ( ! herd_editor_is_spacer_field( $field ) || ! function_exists( 'acf_render_field_setting' ) ) {
+		return;
+	}
+	$field['herd_spacer_style'] = herd_editor_spacer_style( $field );
+	acf_render_field_setting(
+		$field,
+		array(
+			'label'         => __( 'Spacer Style', 'herd-editor' ),
+			'instructions'  => __( 'A blank spacer is invisible and only takes up space. A line draws a hairline across it.', 'herd-editor' ),
+			'name'          => 'herd_spacer_style',
+			'type'          => 'button_group',
+			'choices'       => array(
+				'blank' => __( 'Blank', 'herd-editor' ),
+				'line'  => __( 'Line', 'herd-editor' ),
+			),
+			'default_value' => 'blank',
+			'allow_null'    => 0,
+		)
+	);
+}
+add_action( 'acf/render_field_presentation_settings/type=message', 'herd_editor_message_spacer_presentation_settings' );
 
 /**
  * Publish the spacer's state onto its rendered wrapper.
@@ -172,10 +269,10 @@ add_filter( 'acf/prepare_field/type=spacer', 'herd_editor_spacer_silence' );
  * @return array The wrapper attributes.
  */
 function herd_editor_spacer_wrapper( $wrapper, $field ) {
-	if ( empty( $field['type'] ) || 'spacer' !== $field['type'] ) {
+	if ( ! herd_editor_is_spacer_field( $field ) ) {
 		return $wrapper;
 	}
-	$wrapper['data-herd-spacer'] = isset( $field['herd_spacer_style'] ) && 'line' === $field['herd_spacer_style'] ? 'line' : 'blank';
+	$wrapper['data-herd-spacer'] = herd_editor_spacer_style( $field );
 	$wrapper['aria-hidden']      = 'true';
 	return $wrapper;
 }
@@ -193,7 +290,7 @@ add_filter( 'acf/field_wrapper_attributes', 'herd_editor_spacer_wrapper', 10, 2 
  */
 function herd_editor_has_spacer( $field ) {
 	foreach ( (array) ( isset( $field['sub_fields'] ) ? $field['sub_fields'] : array() ) as $sub ) {
-		if ( isset( $sub['type'] ) && 'spacer' === $sub['type'] ) {
+		if ( herd_editor_is_spacer_field( $sub ) ) {
 			return true;
 		}
 	}

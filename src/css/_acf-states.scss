@@ -13,20 +13,11 @@
  * namespace class instead; see _acf-portals.scss.
  */
 
-$surfaces: ".herd-editor-screen .herd-editor__field-host", ".herd-editor-screen .herd-main__boxes", ".herd-editor-screen .herd-rail__panel";
+@use './boxes';
 
 @mixin on-fields($sel) {
-	@each $scope in $surfaces {
-		/*
-		 * Nested rather than interpolated as `#{$scope} #{$sel}`: when $sel is a
-		 * comma list, interpolation scopes only the first selector in it and
-		 * leaves the rest global.
-		 */
-		#{$scope} {
-			#{$sel} {
-				@content;
-			}
-		}
+	@include boxes.in-surfaces($sel) {
+		@content;
 	}
 }
 

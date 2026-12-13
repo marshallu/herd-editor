@@ -3,6 +3,30 @@ import { Dashicon } from './primitives.js';
 
 const el = createElement;
 const previewCache = new Map();
+/** Server preview transients expire after 10 minutes; expire client cache earlier to avoid 403s. */
+export const PREVIEW_CACHE_TTL_MS = 8 * 60 * 1000;
+
+export function previewCacheKey( preview ) {
+	return `${ preview.key }-${ JSON.stringify( preview.context || {} ) }`;
+}
+
+export function getCachedPreview( key, now = Date.now() ) {
+	const entry = previewCache.get( key );
+	if ( ! entry ) return null;
+	if ( entry.expiresAt <= now ) {
+		previewCache.delete( key );
+		return null;
+	}
+	return entry;
+}
+
+export function setCachedPreview( key, { frameUrl, empty = false }, now = Date.now() ) {
+	previewCache.set( key, { frameUrl, empty: Boolean( empty ), expiresAt: now + PREVIEW_CACHE_TTL_MS } );
+}
+
+export function clearPreviewCache() {
+	previewCache.clear();
+}
 
 /**
  * A rendered look at one block, in a deliberately isolated iframe: preview markup
@@ -22,19 +46,26 @@ export function PreviewDrawer( { preview, nonce, onClose, onEdit } ) {
 	const [ attempt, setAttempt ] = useState( 0 );
 	const [ viewport, setViewport ] = useState( 'desktop' );
 	const closeRef = useRef( null );
-	const cacheKey = `${ preview.key }-${ JSON.stringify( preview.context || {} ) }-${ viewport }`;
+	const cacheKey = previewCacheKey( preview );
 	useEffect( () => {
 		let alive = true;
+		const cached = attempt === 0 ? getCachedPreview( cacheKey ) : null;
+		if ( cached ) {
+			setFrameUrl( cached.frameUrl );
+			setState( cached.empty ? 'empty' : 'ready' );
+			return () => { alive = false; };
+		}
 		const load = async () => {
 			setState( 'loading' ); setFrameUrl( '' );
-			if ( previewCache.has( cacheKey ) ) {
-				setFrameUrl( previewCache.get( cacheKey ) ); setState( 'ready' ); return;
-			}
 			try {
 				const body = new URLSearchParams( { action: 'herd_editor_create_preview', nonce: nonce || '', postId: String( preview.postId ), blockName: preview.block.name, data: JSON.stringify( preview.block.attributes?.data || {} ) } );
 				const result = await fetch( window.ajaxurl, { method: 'POST', credentials: 'same-origin', body } ).then( ( response ) => response.json() );
 				if ( !result?.success ) throw new Error( result?.data?.message || 'Preview unavailable.' );
-				if ( alive ) { previewCache.set( cacheKey, result.data.frameUrl ); setFrameUrl( result.data.frameUrl ); setState( result.data.empty ? 'empty' : 'ready' ); }
+				if ( alive ) {
+					setCachedPreview( cacheKey, { frameUrl: result.data.frameUrl, empty: Boolean( result.data.empty ) } );
+					setFrameUrl( result.data.frameUrl );
+					setState( result.data.empty ? 'empty' : 'ready' );
+				}
 			} catch ( error ) { if ( alive ) setState( 'error' ); }
 		};
 		const timer = window.setTimeout( load, 350 );

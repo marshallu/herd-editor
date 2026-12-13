@@ -232,3 +232,16 @@ test( 'survives a root that cannot be queried', () => {
 	assert.equal( syncRoot( null ), 0 );
 	assert.equal( syncRoot( {} ), 0 );
 } );
+
+test( 'treats message-backed spacers with data-herd-spacer identically to legacy spacer fields', () => {
+	const doc = new JSDOM( `<div class="acf-block-fields herd-fields">
+		${ field( { width: 50, hidden: true } ) }
+		<div class="acf-field acf-field-message herd-spacer" data-type="message" data-herd-width="50" data-herd-spacer="blank"><div class="acf-input"></div></div>
+		<div class="acf-field acf-field-message herd-spacer herd-spacer--line" data-type="message" data-herd-spacer="line"><div class="acf-input"></div></div>
+	</div>` ).window.document;
+	const root = doc.querySelector( '.herd-fields' );
+	assert.equal( syncRoot( root ), 1 );
+	const spacers = root.querySelectorAll( '[data-herd-spacer]' );
+	assert.equal( spacers[ 0 ].classList.contains( ORPHAN_CLASS ), true );
+	assert.equal( spacers[ 1 ].classList.contains( ORPHAN_CLASS ), false );
+} );

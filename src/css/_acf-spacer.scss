@@ -12,6 +12,7 @@
  */
 
 $host: ".herd-editor__field-host";
+$spacer: ":is(.acf-field-spacer, [data-herd-spacer])";
 
 /*
  * Blank means blank: no border, no background, no label, and no height of its
@@ -26,7 +27,7 @@ $host: ".herd-editor__field-host";
  * what it wants. `aria-hidden="true"` is set in PHP by
  * `herd_editor_spacer_wrapper()`; this is the pointer half of the same idea.
  */
-#{$host} .acf-field-spacer {
+#{$host} #{$spacer} {
 	background: none;
 	border: 0;
 	min-height: 0;
@@ -48,7 +49,7 @@ $host: ".herd-editor__field-host";
  * is the Accordion field's job. The label survives in storage as the spacer's
  * name in the field group editor's list and goes no further.
  */
-#{$host} .acf-field-spacer > .acf-label {
+#{$host} #{$spacer} > .acf-label {
 	display: none;
 }
 
@@ -60,7 +61,7 @@ $host: ".herd-editor__field-host";
  * spacer's own width and stops there — a border-bottom on the wrapper would sit
  * under the label as well and read as an underline.
  */
-#{$host} .acf-field-spacer[data-herd-spacer="line"] > .acf-input {
+#{$host} #{$spacer}[data-herd-spacer="line"] > .acf-input {
 	align-self: center;
 	border-top: 1px solid var(--herd-line);
 	display: block;
@@ -68,7 +69,7 @@ $host: ".herd-editor__field-host";
 	width: 100%;
 }
 
-#{$host} .acf-field-spacer[data-herd-spacer="line"] {
+#{$host} #{$spacer}[data-herd-spacer="line"] {
 	align-items: center;
 	display: flex;
 }
@@ -98,7 +99,7 @@ $host: ".herd-editor__field-host";
  * `!important` because ACF's own conditional logic writes `display` inline on
  * the elements it shows, and a spacer can carry conditional logic of its own.
  */
-#{$host} .acf-field-spacer.is-herd-orphan {
+#{$host} #{$spacer}.is-herd-orphan {
 	display: none !important;
 }
 
@@ -110,7 +111,7 @@ $host: ".herd-editor__field-host";
  * Same `!important`, same reason.
  */
 @media (max-width: 782px) {
-	#{$host} .acf-field-spacer {
+	#{$host} #{$spacer} {
 		display: none !important;
 	}
 }
@@ -123,7 +124,7 @@ $host: ".herd-editor__field-host";
  * made rather than overlooked.
  */
 @media (prefers-reduced-motion: reduce) {
-	#{$host} .acf-field-spacer {
+	#{$host} #{$spacer} {
 		transition: none;
 	}
 }

@@ -426,6 +426,73 @@ function herd_editor_replace_editor( $replace, $post ) {
 	herd_editor_render_screen();
 	return true;
 }
+/**
+ * Unify WordPress 7.2+ cross-origin isolation (Document-Isolation-Policy) across
+ * all three Herd Editor routes: `post.php`, `post-new.php`, and the submenu page.
+ *
+ * On `post.php`, `WP_Screen::get()` probes `replace_editor` before `load-post.php`,
+ * so `$screen->is_block_editor()` is already `false`. On `post-new.php`, `$post_id`
+ * is empty so `WP_Screen::get()` never probes `replace_editor`, leaving
+ * `is_block_editor` true when `wp_set_up_cross_origin_isolation()` runs at
+ * `load-post-new.php` priority 10. Running here at priority 5 guarantees all
+ * three Herd routes either stay on the classic upload path (default, matching
+ * Classic Editor and safe for TinyMCE/multisite upload quotas) or opt into
+ * WP 7.2 client-side media processing together via the filter below.
+ *
+ * @return void
+ */
+function herd_editor_sync_cross_origin_isolation() {
+	global $herd_editor_screen_hook, $hook_suffix;
+
+	$is_submenu = ( $hook_suffix && $herd_editor_screen_hook && $hook_suffix === $herd_editor_screen_hook );
+	if ( ! $is_submenu ) {
+		// phpcs:disable WordPress.Security.NonceVerification.Recommended
+		if ( isset( $_GET['classic-editor'] ) || isset( $_GET[ HERD_EDITOR_FORGET_ARG ] ) ) {
+			return;
+		}
+		if ( isset( $_GET['action'] ) && 'edit' !== $_GET['action'] ) {
+			return;
+		}
+		$post_id = isset( $_GET['post'] ) ? absint( $_GET['post'] ) : 0;
+		if ( $post_id ) {
+			$post = get_post( $post_id );
+			if ( ! $post || ! herd_editor_is_default_for( $post ) ) {
+				return;
+			}
+		} else {
+			if ( ! herd_editor_has_acf_pro() || 'herd' !== herd_editor_resolved_editor() ) {
+				return;
+			}
+			$post_type = isset( $_GET['post_type'] ) ? sanitize_key( wp_unslash( $_GET['post_type'] ) ) : 'post';
+			if ( ! in_array( $post_type, herd_editor_allowed_post_types(), true ) ) {
+				return;
+			}
+			$extra = (string) herd_editor_setting( 'capability', '' );
+			if ( '' !== $extra && ! current_user_can( $extra ) ) {
+				return;
+			}
+		}
+		// phpcs:enable WordPress.Security.NonceVerification.Recommended
+	}
+
+	/**
+	 * Filter whether Herd Editor opts into WordPress 7.2+ Document-Isolation-Policy
+	 * cross-origin isolation (and client-side media processing in wp.media).
+	 *
+	 * @param bool $enable Default false for consistent classic upload behavior across all routes.
+	 */
+	$enable = (bool) apply_filters( 'herd_editor_enable_cross_origin_isolation', false );
+
+	remove_action( 'load-post.php', 'wp_set_up_cross_origin_isolation' );
+	remove_action( 'load-post-new.php', 'wp_set_up_cross_origin_isolation' );
+
+	if ( $enable && current_user_can( 'upload_files' ) && function_exists( 'wp_is_client_side_media_processing_enabled' ) && wp_is_client_side_media_processing_enabled() && function_exists( 'wp_send_document_isolation_policy_header' ) ) {
+		wp_send_document_isolation_policy_header();
+	}
+}
+add_action( 'load-post.php', 'herd_editor_sync_cross_origin_isolation', 5 );
+add_action( 'load-post-new.php', 'herd_editor_sync_cross_origin_isolation', 5 );
+
 add_filter( 'replace_editor', 'herd_editor_replace_editor', 10, 2 );
 
 /**

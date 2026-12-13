@@ -5,7 +5,7 @@
  * settings rail out of WordPress's own meta boxes.
  */
 
-import { createElement, render } from '@wordpress/element';
+import { createElement, createRoot, render } from '@wordpress/element';
 import { HerdEditorApp } from './ui/App.js';
 import { assembleRail } from './rail.js';
 import { enhanceBoxes } from './ui/acf/boxes.js';
@@ -52,7 +52,12 @@ try {
 	[ 'publish', 'save-post' ].forEach( ( id ) => reserveSaveWidth( document.getElementById( id ) ) );
 
 	if ( root && config ) {
-		render( createElement( HerdEditorApp, { config } ), root );
+		const app = createElement( HerdEditorApp, { config } );
+		if ( typeof createRoot === 'function' ) {
+			createRoot( root ).render( app );
+		} else {
+			render( app, root );
+		}
 	}
 } finally {
 	document.querySelector( '.herd-editor-screen' )?.classList.remove( 'herd-editor-booting' );

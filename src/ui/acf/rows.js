@@ -39,8 +39,13 @@ export const SPANS = { 75: 9, 66: 8, 50: 6, 33: 4, 25: 3 };
 /** Marks a spacer whose row has nothing left in it to space. */
 export const ORPHAN_CLASS = 'is-herd-orphan';
 
-/** ACF's class for the field type this module exists to manage. */
+/** ACF's class for the legacy spacer field type. Portable message-backed spacers carry `data-herd-spacer`. */
 const SPACER = 'acf-field-spacer';
+const SPACER_SELECTOR = '.acf-field-spacer, [data-herd-spacer]';
+
+function isSpacer( field ) {
+	return Boolean( field?.classList?.contains( SPACER ) || field?.hasAttribute?.( 'data-herd-spacer' ) );
+}
 
 /** Below this the grid collapses to one field per row and CSS hides every spacer. */
 export const MOBILE = 782;
@@ -114,7 +119,7 @@ export function pack( fields ) {
  * @return {boolean} True when the spacer owns its row by authoring.
  */
 export function isSeparator( field ) {
-	return field.classList?.contains( SPACER ) && spanOf( field ) === COLUMNS;
+	return isSpacer( field ) && spanOf( field ) === COLUMNS;
 }
 
 /**
@@ -138,7 +143,7 @@ export function syncSpacers( container ) {
 	// Separators are not managed here: they own their row by authoring rather
 	// than by accident, so there is no arrangement of hidden neighbours that can
 	// strand one.
-	const spacers = fields.filter( ( field ) => field.classList.contains( SPACER ) && ! isSeparator( field ) );
+	const spacers = fields.filter( ( field ) => isSpacer( field ) && ! isSeparator( field ) );
 	if ( ! spacers.length ) return 0;
 
 	spacers.forEach( ( spacer ) => spacer.classList.remove( ORPHAN_CLASS ) );
@@ -179,7 +184,7 @@ export function syncRoot( root ) {
 	if ( ! root?.querySelectorAll ) return 0;
 
 	const containers = new Set();
-	root.querySelectorAll( '.acf-field-spacer' ).forEach( ( spacer ) => {
+	root.querySelectorAll( SPACER_SELECTOR ).forEach( ( spacer ) => {
 		// ACF's template row is not on screen and never will be; the row cloned
 		// from it is synced when it arrives.
 		if ( spacer.closest( '.acf-clone' ) ) return;

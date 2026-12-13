@@ -1,6 +1,5 @@
 /** The three panel bodies: ACF form host, core-block editor, fallback notice. */
 
-import { RichText } from '@wordpress/block-editor';
 import { createElement, useEffect, useRef, useState } from '@wordpress/element';
 import { changeHeadingLevel, replaceWrapperContent, wrapperInfo } from '../adapters.js';
 import { AcfBlockFormBridge } from '../acf/bridge.js';
@@ -8,6 +7,7 @@ import { contextForBlock } from '../acf/helpers.js';
 import { enhanceBlockForm, layoutBlockForm } from './acf/layout.js';
 import { anchorOf, normalizeAnchor } from './anchors.js';
 import { bodyFor } from './blocks.js';
+import { InlineRichText } from './InlineRichText.js';
 import { Field, Notice, Spinner } from './primitives.js';
 
 const el = createElement;
@@ -74,8 +74,7 @@ export function CoreEditor( { block, adapterId, onBody, onHeading } ) {
 
 	if ( adapterId === 'paragraph' ) {
 		const wrapper = wrapperInfo( body, 'p' );
-		return el( RichText, {
-			tagName: 'div',
+		return el( InlineRichText, {
 			className: 'herd-richtext',
 			value: wrapper.content,
 			onChange: ( value ) => onBody( replaceWrapperContent( body, 'p', value ) ),
@@ -95,13 +94,13 @@ export function CoreEditor( { block, adapterId, onBody, onHeading } ) {
 					value: String( level ),
 					onChange: ( event ) => onHeading( Number( event.target.value ), changeHeadingLevel( body, event.target.value ) ),
 				}, [ 1, 2, 3, 4, 5, 6 ].map( ( option ) => el( 'option', { key: option, value: String( option ) }, `H${ option }` ) ) ) ),
-			el( RichText, {
-				tagName: 'div',
+			el( InlineRichText, {
 				className: 'herd-richtext',
 				value: wrapper.content,
 				onChange: ( value ) => onBody( replaceWrapperContent( body, `h${ level }`, value ) ),
 				placeholder: 'Write heading…',
 				'aria-label': 'Heading content',
+				singleLine: true,
 			} ) );
 	}
 
