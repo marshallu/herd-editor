@@ -2005,9 +2005,10 @@ add_action( 'admin_menu', 'herd_editor_register_screen' );
  *
  * Memoised because the answer is not simply the row in the database: a post
  * that has never been saved is given the starting document its post type asks
- * for, and both callers -- the render path and the asset enqueue, which build
- * the hidden #content input and window.HerdEditor.postContent -- have to be
- * handed the same one.
+ * for, and both callers -- the render path, which writes the hidden #content
+ * input the editor boots from, and the asset enqueue, which parses that content
+ * for block metadata and the structural baseline -- have to be handed the same
+ * one.
  *
  * The `$primed` argument exists because post-new.php has no `post` query arg:
  * core creates the auto-draft and hands the object straight to `replace_editor`,

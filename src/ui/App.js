@@ -259,8 +259,8 @@ export function HerdEditorApp( { config } ) {
 
 	/* The document never leaves this browser: only ciphertext is committed to
 	 * IndexedDB. The key arrives inline in config, so nothing here touches the
-	 * network -- and nothing here gates a paint. The editor renders from
-	 * config.postContent on the first frame and this resolves behind it, exactly
+	 * network -- and nothing here gates a paint. The editor renders from the
+	 * hidden #content input on the first frame and this resolves behind it, exactly
 	 * as core's local-autosave monitor does. */
 	useEffect( () => {
 		let alive = true;
