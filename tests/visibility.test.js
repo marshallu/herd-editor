@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { isHidden, visibilityField } from '../src/ui/blocks.js';
+import { buildVisibilityToggleData, isHidden, visibilityField } from '../src/ui/blocks.js';
 
 const block = ( data ) => ( { name: 'acf/hero', attributes: { data } } );
 
@@ -68,4 +68,29 @@ test( 'no window at all is not an error', () => {
 	// Plain Node, no jsdom: the module is imported by tests that never build one.
 	assert.equal( visibilityField(), '' );
 	assert.equal( isHidden( block( { hide_block: '1' } ) ), false );
+} );
+
+test( 'buildVisibilityToggleData writes ACF string booleans and companion field keys without dropping fields', () => {
+	const acfFields = {
+		field_vis_01: { label: 'Hide block', name: 'hide_block', choices: {} },
+	};
+	const visibleBlock = block( { heading: 'Admissions', _heading: 'field_h' } );
+
+	const hiddenResult = buildVisibilityToggleData( visibleBlock, 'hide_block', acfFields );
+	assert.equal( hiddenResult.hidden, true );
+	assert.deepEqual( hiddenResult.data, {
+		heading: 'Admissions',
+		_heading: 'field_h',
+		hide_block: '1',
+		_hide_block: 'field_vis_01',
+	} );
+
+	// Preserves an existing block-specific companion key instead of overwriting it.
+	const customKeyBlock = block( { hide_block: '1', _hide_block: 'field_custom_vis' } );
+	const shownResult = buildVisibilityToggleData( customKeyBlock, 'hide_block', acfFields );
+	assert.equal( shownResult.hidden, false );
+	assert.deepEqual( shownResult.data, {
+		hide_block: '0',
+		_hide_block: 'field_custom_vis',
+	} );
 } );

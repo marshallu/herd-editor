@@ -447,12 +447,14 @@
 
 .herd-block__name {
 	align-items: center;
+	column-gap: 6px;
 	display: flex;
+	flex-wrap: wrap;
 	font-size: 13px;
 	font-weight: 600;
-	gap: 8px;
 	line-height: 1.35;
 	min-width: 0;
+	row-gap: 3px;
 }
 
 /*
@@ -542,6 +544,16 @@
 .herd-block__tool.is-copied:hover:not(:disabled) {
 	background: var(--herd-green-tint);
 	color: var(--herd-green-ink);
+}
+
+.herd-block__tool.is-hidden-active {
+	background: var(--herd-canvas);
+	color: var(--herd-ink);
+}
+
+.herd-block__tool.is-hidden-active:hover:not(:disabled) {
+	background: var(--herd-line-soft);
+	color: var(--herd-ink);
 }
 
 .herd-block__tool .dashicons {
@@ -1549,6 +1561,21 @@
 	color: var(--herd-ink-2);
 }
 
+/* Inline HTML anchor tag on collapsed rows and command palette items. */
+.herd-badge.herd-badge--anchor {
+	background: var(--herd-tint);
+	box-shadow: inset 0 0 0 1px var(--herd-line);
+	color: var(--herd-ink-2);
+	font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+	font-size: 10.5px;
+	font-weight: 500;
+	letter-spacing: 0;
+	max-width: 150px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	text-transform: none;
+}
+
 /*
  * The style guide's one accent: a flag that is on is green. The move dialog uses
  * it for the position a block is being moved from — the only row in that list
@@ -1564,10 +1591,11 @@
  * blocks claiming the same anchor is a fault in the document, not a state of
  * this block, and it has to be visible on a collapsed row.
  */
-.herd-badge--danger {
+.herd-badge.herd-badge--danger {
 	background: var(--herd-danger-tint);
 	box-shadow: inset 0 0 0 1px var(--herd-danger-line);
 	color: var(--herd-danger);
+	max-width: none;
 }
 
 @media (prefers-reduced-motion: reduce) {

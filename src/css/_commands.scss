@@ -1,21 +1,240 @@
 .herd-command-palette,
 .herd-duplicate-dialog,
 .herd-confirm-dialog {
-	background: var(--herd-surface); border: 1px solid var(--herd-line); border-radius: var(--herd-r); box-shadow: 0 6px 20px rgba(0, 0, 0, .13); color: var(--herd-ink); padding: 14px; width: min(560px, 100%);
+	background: var(--herd-surface);
+	border: 1px solid var(--herd-line);
+	border-radius: var(--herd-r);
+	box-shadow: 0 12px 36px rgba(0, 0, 0, .18);
+	color: var(--herd-ink);
 }
-.herd-confirm-dialog { width: min(440px, 100%); }
-.herd-command-palette input { box-sizing: border-box; font: inherit; padding: 10px; width: 100%; }
-.herd-command-palette ul { list-style: none; margin: 10px 0 0; max-height: min(50vh, 420px); overflow: auto; padding: 0; }
-.herd-command-palette li button { background: none; border: 0; color: inherit; cursor: pointer; display: flex; font: inherit; justify-content: space-between; padding: 10px; text-align: left; width: 100%; }
-.herd-command-palette li[aria-selected="true"] button, .herd-command-palette li button:hover { background: var(--herd-canvas); }
-.herd-command-palette kbd { color: var(--herd-ink-3); }
-.herd-command-palette__empty { color: var(--herd-ink-3); padding: 10px; }
+
+.herd-duplicate-dialog,
+.herd-confirm-dialog {
+	padding: 14px;
+	width: min(560px, 100%);
+}
+
+.herd-confirm-dialog {
+	width: min(440px, 100%);
+}
+
+.herd-command-palette {
+	display: flex;
+	flex-direction: column;
+	max-height: min(76vh, 540px);
+	overflow: hidden;
+	width: min(600px, 100%);
+}
+
+.herd-command-palette__head {
+	align-items: center;
+	border-bottom: 1px solid var(--herd-line-soft);
+	display: flex;
+	flex: none;
+	gap: 8px;
+	padding: 10px 14px;
+}
+
+.herd-command-palette__search-icon {
+	color: var(--herd-ink-3);
+	flex: none;
+	font-size: 18px;
+	height: 18px;
+	width: 18px;
+}
+
+.herd-command-palette__head input {
+	background: transparent;
+	border: 0;
+	box-sizing: border-box;
+	color: var(--herd-ink);
+	flex: 1 1 auto;
+	font: inherit;
+	font-size: 14px;
+	min-width: 0;
+	outline: none;
+	padding: 4px 0;
+	width: 100%;
+}
+
+.herd-command-palette__head input:focus {
+	box-shadow: none;
+	outline: none;
+}
+
+.herd-command-palette__results {
+	flex: 1 1 auto;
+	min-height: 0;
+	overflow-y: auto;
+	padding: 6px 0;
+}
+
+.herd-command-palette__group + .herd-command-palette__group {
+	border-top: 1px solid var(--herd-line-soft);
+	margin-top: 4px;
+	padding-top: 4px;
+}
+
+.herd-command-palette__grouplabel {
+	color: var(--herd-ink-3);
+	font-size: 10.5px;
+	font-weight: 700;
+	letter-spacing: .07em;
+	padding: 6px 14px 4px;
+	text-transform: uppercase;
+}
+
+.herd-command-palette__item {
+	align-items: center;
+	background: none;
+	border: 0;
+	color: inherit;
+	cursor: pointer;
+	display: flex;
+	font: inherit;
+	font-size: 13px;
+	gap: 10px;
+	justify-content: space-between;
+	padding: 8px 14px;
+	text-align: left;
+	width: 100%;
+}
+
+.herd-command-palette__item.is-selected,
+.herd-command-palette__item:hover {
+	background: var(--herd-green-tint);
+	box-shadow: inset 2px 0 0 var(--herd-green);
+}
+
+.herd-command-palette__item-main {
+	align-items: flex-start;
+	display: flex;
+	flex: 1 1 auto;
+	gap: 9px;
+	min-width: 0;
+}
+
+.herd-command-palette__item-icon {
+	align-items: center;
+	color: var(--herd-ink-3);
+	display: flex;
+	flex: none;
+	height: 19px;
+	justify-content: center;
+	width: 18px;
+}
+
+.herd-command-palette__item-icon .dashicons,
+.herd-command-palette__item-icon .herd-icon {
+	font-size: 16px;
+	height: 16px;
+	width: 16px;
+}
+
+.herd-command-palette__item-text {
+	display: flex;
+	flex: 1 1 auto;
+	flex-direction: column;
+	gap: 2px;
+	min-width: 0;
+}
+
+.herd-command-palette__item-title {
+	align-items: center;
+	display: flex;
+	flex-wrap: nowrap;
+	gap: 6px;
+	line-height: 1.35;
+	min-width: 0;
+}
+
+.herd-command-palette__item-label {
+	font-weight: 500;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.herd-command-palette__item-title .herd-badge {
+	flex: none;
+}
+
+.herd-command-palette__item-sub {
+	color: var(--herd-ink-2);
+	font-size: 11.5px;
+	line-height: 1.35;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.herd-command-palette__kbd {
+	background: var(--herd-tint);
+	border: 1px solid var(--herd-line);
+	border-radius: 3px;
+	color: var(--herd-ink-2);
+	flex: none;
+	font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+	font-size: 11px;
+	padding: 1px 6px;
+}
+
+.herd-command-palette__empty {
+	color: var(--herd-ink-3);
+	font-size: 13px;
+	margin: 0;
+	padding: 18px 14px;
+	text-align: center;
+}
+
+.herd-command-palette__foot {
+	background: var(--herd-tint);
+	border-top: 1px solid var(--herd-line-soft);
+	color: var(--herd-ink-2);
+	display: flex;
+	flex: none;
+	font-size: 11px;
+	gap: 14px;
+	padding: 7px 14px;
+}
+
 .herd-duplicate-dialog h2,
-.herd-confirm-dialog h2 { font-size: 15px; font-weight: 500; margin: 0 0 8px; }
-.herd-confirm-dialog p { color: var(--herd-ink-2); margin: 0 0 16px; }
-.herd-duplicate-dialog fieldset { border: 0; margin: 16px 0; padding: 0; }
-.herd-duplicate-dialog fieldset label { display: block; margin: 8px 0; }
+.herd-confirm-dialog h2 {
+	font-size: 15px;
+	font-weight: 500;
+	margin: 0 0 8px;
+}
+
+.herd-confirm-dialog p {
+	color: var(--herd-ink-2);
+	margin: 0 0 16px;
+}
+
+.herd-duplicate-dialog fieldset {
+	border: 0;
+	margin: 16px 0;
+	padding: 0;
+}
+
+.herd-duplicate-dialog fieldset label {
+	display: block;
+	margin: 8px 0;
+}
+
 .herd-duplicate-dialog__actions,
-.herd-confirm-dialog__actions { display: flex; gap: 8px; justify-content: flex-end; }
-.herd-btn--danger { background: var(--herd-danger) !important; border-color: var(--herd-danger) !important; color: #fff !important; }
-.herd-btn--danger:hover { filter: brightness(0.92); }
+.herd-confirm-dialog__actions {
+	display: flex;
+	gap: 8px;
+	justify-content: flex-end;
+}
+
+.herd-btn--danger {
+	background: var(--herd-danger) !important;
+	border-color: var(--herd-danger) !important;
+	color: #fff !important;
+}
+
+.herd-btn--danger:hover {
+	filter: brightness(0.92);
+}

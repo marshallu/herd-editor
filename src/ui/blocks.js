@@ -56,6 +56,29 @@ export function isHidden( block ) {
 	return value === true || value === 1 || value === '1';
 }
 
+/**
+ * Compute the updated ACF `data` map for toggling a block's visibility field
+ * using ACF's native `'1'` / `'0'` string values and companion `_field` key so
+ * the saved block comment stays identical to Gutenberg.
+ */
+export function buildVisibilityToggleData( block, field, acfFields = {} ) {
+	const data = { ...( block?.attributes?.data || {} ) };
+	const raw = data[ field ];
+	const currentlyHidden = raw === true || raw === 1 || raw === '1';
+	const nextHidden = ! currentlyHidden;
+	data[ field ] = nextHidden ? '1' : '0';
+
+	const keyProp = `_${ field }`;
+	if ( ! data[ keyProp ] && acfFields && typeof acfFields === 'object' ) {
+		const match = Object.entries( acfFields ).find( ( [ , meta ] ) => meta?.name === field );
+		if ( match ) {
+			data[ keyProp ] = match[ 0 ];
+		}
+	}
+
+	return { data, hidden: nextHidden };
+}
+
 /** Flatten the rows the tree currently shows, honouring child disclosure. */
 export function visibleRows( blocks, expandedChildren, ancestors = [], path = [], result = [] ) {
 	let structuralIndex = 0;

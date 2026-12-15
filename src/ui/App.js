@@ -9,7 +9,7 @@ import { BlockRow } from './BlockRow.js';
 import { InsertPoint } from './InsertPoint.js';
 import { AcfForm, AdvancedPanel, CoreEditor, FallbackPanel } from './panels.js';
 import { anchorOf, duplicateAnchors } from './anchors.js';
-import { blockCounts, bodyFor, collectBlocks, iconOf, isHidden, titleFor, visibleRows } from './blocks.js';
+import { blockCounts, bodyFor, buildVisibilityToggleData, collectBlocks, iconOf, isHidden, titleFor, visibleRows } from './blocks.js';
 import { dropSlot, insertPositionForSlot, moveDestinations, moveTargetIndex, topLevelPositions, topLevelSlot } from './order.js';
 import { blockSummary } from './summary.js';
 import { searchRows } from './search.js';
@@ -952,22 +952,39 @@ export function HerdEditorApp( { config } ) {
 	};
 	const toggleBlockVisibility = ( block ) => {
 		const field = config.visibilityField;
-		if ( !block || !field || !allowed( 'visibility', block ) ) return;
-		controller.replaceAttributes( block.clientId, { data: { ...block.attributes?.data, [ field ]: isHidden( block ) ? 0 : 1 } } );
-		refresh(); setAnnouncement( `${ nameOf( block ) } is now ${ isHidden( block ) ? 'visible' : 'hidden' }.` );
+		if ( ! block || ! field || ! allowed( 'visibility', block ) ) return;
+		const metadata = config.blockTypes[ block.name ] || {};
+		if ( adapterFor( block, metadata ).id !== 'acf' ) return;
+		flushAcfForms();
+		const latest = controller.find( block.clientId ) || block;
+		const { data, hidden: nextHidden } = buildVisibilityToggleData( latest, field, config.acfFields || {} );
+		controller.replaceAttributes( latest.clientId, { data } );
+		if ( openPanels.has( latest.clientId ) ) {
+			setFormVersions( ( current ) => ( { ...current, [ latest.clientId ]: ( current[ latest.clientId ] || 0 ) + 1 } ) );
+		} else if ( visitedAcfPanels.has( latest.clientId ) ) {
+			setVisitedAcfPanels( ( current ) => {
+				const next = new Set( current );
+				next.delete( latest.clientId );
+				return next;
+			} );
+		}
+		refresh();
+		setAnnouncement( `${ nameOf( latest ) } is now ${ nextHidden ? 'hidden' : 'visible' }.` );
 	};
 	const selectedBlock = focusedId ? controller.find( focusedId ) : null;
 	const selectedMetadata = config.blockTypes[ selectedBlock?.name ] || {};
+	const selectedSlot = selectedBlock ? topLevelSlot( controller.blocks, selectedBlock.clientId ) : -1;
 	const commandContext = {
 		canInsert: allowed( 'insert' ) && blockMutationPolicy( null, config.templateLock ).insert,
 		canPaste: Boolean( clipboardEntry && clipboardPaste.ok ),
 		validationCount: validationErrors.length,
 		selected: selectedBlock && {
+			canInsertAround: selectedSlot >= 0,
 			canDuplicate: allowed( 'duplicate', selectedBlock ) && duplicationProfile( config.duplicationProfiles, selectedBlock ).policy !== 'blocked',
 			canCopy: Boolean( selectedBlock.name ) && duplicationProfile( config.duplicationProfiles, selectedBlock ).policy !== 'blocked',
-			canDelete: allowed( 'remove', selectedBlock ), canMove: allowed( 'move', selectedBlock ) && topLevelSlot( controller.blocks, selectedBlock.clientId ) >= 0 && named.length > 1,
+			canDelete: allowed( 'remove', selectedBlock ), canMove: allowed( 'move', selectedBlock ) && selectedSlot >= 0 && named.length > 1,
 			canPreview: adapterFor( selectedBlock, selectedMetadata ).id === 'acf' && selectedMetadata.registered,
-			canVisibility: !!config.visibilityField && allowed( 'visibility', selectedBlock ),
+			canVisibility: !!config.visibilityField && adapterFor( selectedBlock, selectedMetadata ).id === 'acf' && allowed( 'visibility', selectedBlock ),
 		},
 	};
 
@@ -1163,18 +1180,52 @@ export function HerdEditorApp( { config } ) {
 	const previewClientIds = useMemo( () => ( livePreviewOpen ? topLevelClientIds( controller.blocks ) : [] ), [ livePreviewOpen, generation ] );
 	const hiddenBlockCount = useMemo( () => ( livePreviewOpen ? named.filter( ( row ) => isHidden( row.block ) ).length : 0 ), [ livePreviewOpen, named ] );
 
+	const openRailPanel = ( tabId ) => {
+		if ( livePreviewOpen ) setSettingsDrawerOpen( true );
+		window.requestAnimationFrame( () => {
+			const tab = document.getElementById( `herd-tab-${ tabId }` );
+			tab?.click();
+			tab?.focus();
+		} );
+	};
+
 	const commands = createCommandRegistry( {
-		find: () => searchRef.current?.focus(), toggleOutline, toggleLivePreview, insert: () => setOpenGap( named.length ), expandAll: () => expandAll(), collapseAll,
+		find: () => searchRef.current?.focus(),
+		toggleOutline,
+		toggleLivePreview,
+		insert: () => setOpenGap( named.length ),
+		insertAbove: () => { if ( selectedSlot >= 0 ) setOpenGap( selectedSlot ); },
+		insertBelow: () => { if ( selectedSlot >= 0 ) setOpenGap( selectedSlot + 1 ); },
+		expandAll: () => expandAll(),
+		collapseAll,
 		duplicate: () => requestDuplicate( selectedBlock ), copy: () => copyBlock( selectedBlock ),
 		paste: () => {
-			const currentSlot = selectedBlock ? topLevelSlot( controller.blocks, selectedBlock.clientId ) : -1;
-			pasteAt( currentSlot >= 0 ? currentSlot + 1 : named.length );
+			pasteAt( selectedSlot >= 0 ? selectedSlot + 1 : named.length );
 		},
 		remove: () => deleteBlock( selectedBlock ), move: () => setMovingId( selectedBlock?.clientId || null ),
 		preview: () => openBlockPreview( selectedBlock ), toggleVisibility: () => toggleBlockVisibility( selectedBlock ),
 		nextValidation: () => { const result = validationErrors.find( ( item ) => item.blockId ); if ( result ) { setOpenPanels( ( current ) => new Set( current ).add( result.blockId ) ); focusId( result.blockId ); } },
-		history: () => document.getElementById( 'herd-tab-history' )?.click(),
+		history: () => openRailPanel( 'history' ),
 	} );
+
+	const paletteBlocks = useMemo( () => ( commandPaletteOpen
+		? outline.map( ( row ) => {
+			const block = controller.find( row.clientId );
+			const metadata = config.blockTypes[ block?.name ] || {};
+			return { ...row, name: block?.name || '', icon: iconOf( metadata ) };
+		} )
+		: [] ), [ commandPaletteOpen, outline ] );
+
+	const palettePanels = useMemo( () => {
+		if ( ! commandPaletteOpen || typeof document === 'undefined' ) return [];
+		return Array.from( document.querySelectorAll( '.herd-rail__tab' ) )
+			.filter( ( tab ) => ! tab.hidden && tab.dataset.tab )
+			.map( ( tab ) => ( {
+				id: tab.dataset.tab,
+				label: ( tab.textContent || '' ).trim() || tab.dataset.tab,
+				active: tab.getAttribute( 'aria-selected' ) === 'true',
+			} ) );
+	}, [ commandPaletteOpen, livePreviewOpen, settingsDrawerOpen ] );
 
 	const panelFor = ( row, adapter ) => {
 		if ( adapter.id === 'acf' ) {
@@ -1335,6 +1386,7 @@ export function HerdEditorApp( { config } ) {
 				title,
 				summary: summaries.get( block.clientId ) || '',
 				icon: iconOf( metadata ),
+				anchor,
 				badge: adapter.editable ? null : ( metadata.readOnly ? 'Open in Block Editor' : ( metadata.registered ? 'Read only' : 'Unsupported' ) ),
 				hidden: isHidden( block ),
 				warning: errorBlockIds.has( block.clientId ) ? 'Needs attention' : ( duplicateIds.has( anchor ) ? 'Duplicate anchor' : null ),
@@ -1395,6 +1447,7 @@ export function HerdEditorApp( { config } ) {
 					moveToSlot( source, dropSlot( fromSlot, slot, drag.after ) );
 				},
 				onCopy: () => copyBlock( block ),
+				onToggleVisibility: config.visibilityField && adapter.id === 'acf' && allowed( 'visibility', block ) ? () => toggleBlockVisibility( block ) : null,
 				onDuplicate: () => requestDuplicate( block ),
 				onMove: structural && policy.move && allowed( 'move', block ) && named.length > 1 ? () => setMovingId( block.clientId ) : null,
 				onPreview: adapter.id === 'acf' && metadata.registered ? ( event ) => openBlockPreview( block, event.currentTarget ) : null,
@@ -1481,7 +1534,23 @@ export function HerdEditorApp( { config } ) {
 			onCancel: () => setConfirmDialog( null ),
 		} ), document.body ),
 		duplicationReview && createPortal( el( DuplicationDialog, { block: duplicationReview, title: nameOf( duplicationReview ), profiles: config.duplicationProfiles, fields: config.acfFields, onDuplicate: ( clear ) => duplicateBlock( duplicationReview, clear ), onClose: () => setDuplicationReview( null ) } ), document.body ),
-		commandPaletteOpen && createPortal( el( CommandPalette, { commands, context: commandContext, onClose: () => setCommandPaletteOpen( false ) } ), document.body ),
+		commandPaletteOpen && createPortal( el( CommandPalette, {
+			commands,
+			context: commandContext,
+			blocks: paletteBlocks,
+			catalog: config.blockTypes,
+			counts,
+			favorites,
+			structuralPolicy: config.structuralPolicy || {},
+			panels: palettePanels,
+			onJumpToBlock: ( clientId ) => {
+				const target = outline.find( ( row ) => row.clientId === clientId );
+				if ( target ) selectOutlineRow( target );
+			},
+			onInsertBlock: ( name ) => insertAt( selectedSlot >= 0 ? selectedSlot + 1 : named.length, name ),
+			onOpenPanel: openRailPanel,
+			onClose: () => setCommandPaletteOpen( false ),
+		} ), document.body ),
 		movingBlock && createPortal( el( MoveDialog, {
 			title: nameOf( movingBlock ),
 			summary: blockSummary( movingBlock, adapterFor( movingBlock, config.blockTypes ).id, bodyFor( movingBlock ) ),

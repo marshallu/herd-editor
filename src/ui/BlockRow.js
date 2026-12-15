@@ -17,6 +17,7 @@ export function BlockRow( {
 	title,
 	summary,
 	icon,
+	anchor = '',
 	badge,
 	warning,
 	searchMatch,
@@ -50,6 +51,7 @@ export function BlockRow( {
 	onDragLeave,
 	onDrop,
 	onCopy = null,
+	onToggleVisibility = null,
 	onDuplicate,
 	onDelete,
 	onMove,
@@ -113,6 +115,7 @@ export function BlockRow( {
 			el( 'span', { className: 'herd-block__name' },
 				el( 'span', { className: 'herd-block__title' }, highlighted( title, searchMatch ? searchTerm : '' ) ),
 				hidden && el( 'span', { className: 'herd-badge herd-badge--muted' }, 'Hidden' ),
+				anchor && el( 'span', { className: 'herd-badge herd-badge--anchor', title: `HTML anchor: #${ anchor }` }, `#${ anchor }` ),
 				badge && el( 'span', { className: 'herd-badge' }, badge ),
 				// The one pill that is a problem rather than a state, so it is the one
 				// that carries the validation red.
@@ -122,6 +125,13 @@ export function BlockRow( {
 
 		structural && el( 'span', { className: 'herd-block__tools' },
 			onPreview && el( IconButton, { icon: 'visibility', label: `Preview ${ title }`, className: 'herd-block__tool', onClick: onPreview } ),
+			onToggleVisibility && el( IconButton, {
+				icon: 'hidden',
+				label: hidden ? `Show ${ title } on front end` : `Hide ${ title } on front end`,
+				className: `herd-block__tool${ hidden ? ' is-hidden-active' : '' }`,
+				'aria-pressed': hidden,
+				onClick: onToggleVisibility,
+			} ),
 			onMove && el( IconButton, { icon: 'move', label: `Move ${ title }`, className: 'herd-block__tool herd-block__move', onClick: onMove } ),
 			onCopy && el( IconButton, {
 				icon: justCopied ? 'yes-alt' : 'clipboard',
