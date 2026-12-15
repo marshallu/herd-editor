@@ -86,7 +86,20 @@ export function parsePreviewMessage( event, expectedOrigin ) {
 	return null;
 }
 
-export function buildPagePreviewParams( { postId, nonce, content, title, clientIds, token = '' } ) {
+/**
+ * How long to wait before sending a preview request: at once for the first
+ * load and for a Refresh the pane has not handled yet, debounced otherwise.
+ */
+export function previewRequestDelay( hasLoaded, refreshTick, handledRefreshTick ) {
+	return ! hasLoaded || refreshTick !== handledRefreshTick ? 0 : PREVIEW_DEBOUNCE_MS;
+}
+
+/*
+ * `seq` orders requests that share one token. The browser abandons a superseded
+ * request but the server still finishes it, so the server keeps only the
+ * highest `seq` it has seen rather than whichever write lands last.
+ */
+export function buildPagePreviewParams( { postId, nonce, content, title, clientIds, token = '', seq = 0 } ) {
 	const params = new URLSearchParams( {
 		action: 'herd_editor_create_page_preview',
 		nonce: nonce || '',
@@ -94,6 +107,7 @@ export function buildPagePreviewParams( { postId, nonce, content, title, clientI
 		content: String( content ?? '' ),
 		title: String( title ?? '' ),
 		clientIds: JSON.stringify( Array.isArray( clientIds ) ? clientIds : [] ),
+		seq: String( seq ),
 	} );
 	if ( token ) {
 		params.set( 'token', token );
@@ -132,6 +146,7 @@ export function LivePreviewPane( {
 	const activeBlockRef = useRef( activeBlockId );
 	const hasLoadedOnce = useRef( false );
 	const requestSeq = useRef( 0 );
+	const handledRefreshTick = useRef( 0 );
 
 	activeSlotRef.current = activeSlot;
 	pendingSlotRef.current = pendingSlot;
@@ -153,8 +168,8 @@ export function LivePreviewPane( {
 	useEffect( () => {
 		const seq = ++requestSeq.current;
 		const controller = new AbortController();
-		const isImmediate = ! hasLoadedOnce.current || refreshTick > 0;
-		const delay = isImmediate ? 0 : PREVIEW_DEBOUNCE_MS;
+		const delay = previewRequestDelay( hasLoadedOnce.current, refreshTick, handledRefreshTick.current );
+		handledRefreshTick.current = refreshTick;
 
 		if ( hasLoadedOnce.current ) {
 			setStatus( 'updating' );
@@ -172,6 +187,7 @@ export function LivePreviewPane( {
 					title,
 					clientIds,
 					token: tokenRef.current,
+					seq,
 				} );
 				const response = await fetch( window.ajaxurl, {
 					method: 'POST',

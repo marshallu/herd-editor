@@ -7,9 +7,11 @@ import {
 	DEFAULT_SPLIT_PERCENT,
 	MAX_SPLIT_PERCENT,
 	MIN_SPLIT_PERCENT,
+	PREVIEW_DEBOUNCE_MS,
 	buildPagePreviewParams,
 	clampSplitPercent,
 	parsePreviewMessage,
+	previewRequestDelay,
 	readSavedSplitPercent,
 	saveSplitPercent,
 	topLevelClientIds,
@@ -117,6 +119,89 @@ test( 'buildPagePreviewParams sends exact serialized content and reuses session 
 		token: 'existingtoken1234567890123456',
 	} );
 	assert.equal( second.get( 'token' ), 'existingtoken1234567890123456' );
+} );
+
+test( 'edits after a handled Refresh are debounced again', () => {
+	assert.equal( previewRequestDelay( false, 0, 0 ), 0 );
+	assert.equal( previewRequestDelay( true, 0, 0 ), PREVIEW_DEBOUNCE_MS );
+	assert.equal( previewRequestDelay( true, 1, 0 ), 0 );
+	assert.equal( previewRequestDelay( true, 1, 1 ), PREVIEW_DEBOUNCE_MS );
+} );
+
+test( 'a preview request that lands after a newer one does not overwrite its content', () => {
+	const raw = runPhp( `
+		define( 'MINUTE_IN_SECONDS', 60 );
+		$GLOBALS['herd_transients'] = array();
+		$GLOBALS['herd_passwords']  = 0;
+		function get_transient( $k ) { return $GLOBALS['herd_transients'][ $k ] ?? false; }
+		function set_transient( $k, $v ) { $GLOBALS['herd_transients'][ $k ] = $v; return true; }
+		function wp_generate_password( $length ) { return str_pad( (string) ++$GLOBALS['herd_passwords'], $length, 'x' ); }
+		function absint( $v ) { return abs( (int) $v ); }
+		function wp_unslash( $v ) { return $v; }
+		function sanitize_text_field( $v ) { return trim( (string) $v ); }
+		function get_post( $id ) { return (object) array( 'ID' => $id ); }
+		function herd_editor_supports_post() { return true; }
+		function check_ajax_referer() { return true; }
+		function get_current_user_id() { return 7; }
+		function get_preview_post_link() { return 'https://example.test/?p=42&preview=true'; }
+		function add_query_arg( $args, $url ) { return $url . '&' . http_build_query( $args ); }
+		function wp_send_json_success( $data ) { $GLOBALS['herd_response'] = $data; }
+		function herd_request( $seq, $content, $token = '' ) {
+			$_POST = array( 'postId' => '42', 'nonce' => 'n', 'content' => $content, 'title' => '', 'clientIds' => '[]', 'seq' => (string) $seq, 'token' => $token );
+			herd_editor_ajax_create_page_preview();
+			return $GLOBALS['herd_response']['token'];
+		}
+		$token = herd_request( 1, 'first' );
+		herd_request( 3, 'newest', $token );
+		herd_request( 2, 'late', $token );
+		$after_late = $GLOBALS['herd_transients'][ 'herd_page_preview_' . $token ]['content'];
+		herd_request( 4, 'next', $token );
+		$after_next = $GLOBALS['herd_transients'][ 'herd_page_preview_' . $token ]['content'];
+		echo json_encode( compact( 'after_late', 'after_next' ) );
+	` );
+	const res = JSON.parse( raw );
+
+	assert.equal( res.after_late, 'newest' );
+	assert.equal( res.after_next, 'next' );
+} );
+
+test( 'a block that runs the_content itself does not stop top-level tracking for later blocks', () => {
+	const raw = runPhp( `
+		function get_post() { return (object) array( 'ID' => 10 ); }
+		herd_editor_live_preview_state( array(
+			'post_id'       => 10,
+			'title'         => '',
+			'content'       => '',
+			'client_ids'    => array( 'herd-top-1', 'herd-top-2' ),
+			'in_content'    => false,
+			'content_depth' => 0,
+			'depth'         => 0,
+			'top_index'     => 0,
+		) );
+
+		herd_editor_live_preview_begin_content( '' );
+
+		// The first block's template runs the_content on a field with a block in it.
+		herd_editor_live_preview_track_block_open( array( 'blockName' => 'acf/intro' ) );
+		herd_editor_live_preview_begin_content( '' );
+		herd_editor_live_preview_track_block_open( array( 'blockName' => 'core/paragraph' ) );
+		$nested = herd_editor_live_preview_annotate_block( '<p>Field</p>', array( 'blockName' => 'core/paragraph' ) );
+		herd_editor_live_preview_end_content( '' );
+		$top1 = herd_editor_live_preview_annotate_block( '<section>' . $nested . '</section>', array( 'blockName' => 'acf/intro' ) );
+
+		herd_editor_live_preview_track_block_open( array( 'blockName' => 'acf/cta' ) );
+		$top2 = herd_editor_live_preview_annotate_block( '<aside>Go</aside>', array( 'blockName' => 'acf/cta' ) );
+
+		herd_editor_live_preview_end_content( '' );
+		$in_content = herd_editor_live_preview_state()['in_content'];
+		echo json_encode( compact( 'nested', 'top1', 'top2', 'in_content' ) );
+	` );
+	const res = JSON.parse( raw );
+
+	assert.equal( res.nested, '<p>Field</p>' );
+	assert.equal( res.top1, '<section data-herd-preview-block="herd-top-1"><p>Field</p></section>' );
+	assert.equal( res.top2, '<aside data-herd-preview-block="herd-top-2">Go</aside>' );
+	assert.equal( res.in_content, false );
 } );
 
 test( 'PHP live preview annotates visible block root tags, skips style/script, and marks hidden blocks', () => {

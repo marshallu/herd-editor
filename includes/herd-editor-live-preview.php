@@ -150,32 +150,45 @@ function herd_editor_ajax_create_page_preview() {
 	// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- JSON array validated per-element by herd_editor_live_preview_sanitize_client_ids().
 	$client_ids = isset( $_POST['clientIds'] ) ? herd_editor_live_preview_sanitize_client_ids( wp_unslash( $_POST['clientIds'] ) ) : array();
 	$existing   = isset( $_POST['token'] ) ? sanitize_text_field( wp_unslash( $_POST['token'] ) ) : '';
+	$seq        = isset( $_POST['seq'] ) ? absint( $_POST['seq'] ) : 0;
 	$user_id    = get_current_user_id();
 
 	$token = '';
+	$prior = null;
 	if ( preg_match( '/^[A-Za-z0-9]{24,64}$/', $existing ) ) {
-		$prior = get_transient( 'herd_page_preview_' . $existing );
-		if ( is_array( $prior ) && (int) ( $prior['user'] ?? 0 ) === $user_id && (int) ( $prior['post'] ?? 0 ) === $post_id ) {
+		$stored = get_transient( 'herd_page_preview_' . $existing );
+		if ( is_array( $stored ) && (int) ( $stored['user'] ?? 0 ) === $user_id && (int) ( $stored['post'] ?? 0 ) === $post_id ) {
 			$token = $existing;
+			$prior = $stored;
 		}
 	}
 	if ( '' === $token ) {
 		$token = wp_generate_password( 32, false, false );
 	}
 
-	$rev = wp_generate_password( 8, false, false );
-	set_transient(
-		'herd_page_preview_' . $token,
-		array(
-			'post'       => $post_id,
-			'user'       => $user_id,
-			'content'    => $content,
-			'title'      => $title,
-			'client_ids' => $client_ids,
-			'rev'        => $rev,
-		),
-		15 * MINUTE_IN_SECONDS
-	);
+	/*
+	 * The editor abandons a request once a newer edit supersedes it, but this
+	 * handler still runs to the end. When that older request lands after the
+	 * newer one, writing it would put stale content behind the token.
+	 */
+	if ( $prior && $seq > 0 && $seq <= (int) ( $prior['seq'] ?? 0 ) ) {
+		$rev = (string) ( $prior['rev'] ?? '' );
+	} else {
+		$rev = wp_generate_password( 8, false, false );
+		set_transient(
+			'herd_page_preview_' . $token,
+			array(
+				'post'       => $post_id,
+				'user'       => $user_id,
+				'content'    => $content,
+				'title'      => $title,
+				'client_ids' => $client_ids,
+				'rev'        => $rev,
+				'seq'        => $seq,
+			),
+			15 * MINUTE_IN_SECONDS
+		);
+	}
 
 	$preview_base = get_preview_post_link( $post );
 	$frame_url    = $preview_base
@@ -224,23 +237,40 @@ function herd_editor_live_preview_filter_title( $title, $post_id = 0 ) {
 }
 
 /**
+ * Whether the current `the_content` call renders the previewed post.
+ *
+ * @param mixed $state Live preview state.
+ * @return bool
+ */
+function herd_editor_live_preview_is_previewed_post( $state ) {
+	$current = get_post();
+	return is_array( $state ) && $current && (int) $current->ID === (int) $state['post_id'];
+}
+
+/**
  * Enter preview block-tracking scope right before core `do_blocks` runs on `the_content`.
+ *
+ * A block template may itself run `the_content` on a field while the page's
+ * content is rendering. That nested call only deepens the scope: resetting it
+ * would restart the top-level count, and leaving it would stop tracking for
+ * every block after this one.
  *
  * @param string $content Post content.
  * @return string
  */
 function herd_editor_live_preview_begin_content( $content ) {
 	$state = herd_editor_live_preview_state();
-	if ( ! is_array( $state ) ) {
+	if ( ! herd_editor_live_preview_is_previewed_post( $state ) ) {
 		return $content;
 	}
-	$current = get_post();
-	if ( ! $current || (int) $current->ID !== (int) $state['post_id'] ) {
-		return $content;
+	if ( ! empty( $state['in_content'] ) ) {
+		$state['content_depth'] = (int) ( $state['content_depth'] ?? 1 ) + 1;
+	} else {
+		$state['in_content']    = true;
+		$state['content_depth'] = 1;
+		$state['depth']         = 0;
+		$state['top_index']     = 0;
 	}
-	$state['in_content'] = true;
-	$state['depth']      = 0;
-	$state['top_index']  = 0;
 	herd_editor_live_preview_state( $state );
 	return $content;
 }
@@ -253,11 +283,16 @@ function herd_editor_live_preview_begin_content( $content ) {
  */
 function herd_editor_live_preview_end_content( $content ) {
 	$state = herd_editor_live_preview_state();
-	if ( is_array( $state ) && ! empty( $state['in_content'] ) ) {
-		$state['in_content'] = false;
-		$state['depth']      = 0;
-		herd_editor_live_preview_state( $state );
+	if ( ! herd_editor_live_preview_is_previewed_post( $state ) || empty( $state['in_content'] ) ) {
+		return $content;
 	}
+	$state['content_depth'] = (int) ( $state['content_depth'] ?? 1 ) - 1;
+	if ( $state['content_depth'] <= 0 ) {
+		$state['in_content']    = false;
+		$state['content_depth'] = 0;
+		$state['depth']         = 0;
+	}
+	herd_editor_live_preview_state( $state );
 	return $content;
 }
 
@@ -473,13 +508,14 @@ function herd_editor_boot_page_preview() {
 
 	herd_editor_live_preview_state(
 		array(
-			'post_id'    => $post_id,
-			'title'      => $title,
-			'content'    => $content,
-			'client_ids' => is_array( $preview['client_ids'] ?? null ) ? $preview['client_ids'] : array(),
-			'in_content' => false,
-			'depth'      => 0,
-			'top_index'  => 0,
+			'post_id'       => $post_id,
+			'title'         => $title,
+			'content'       => $content,
+			'client_ids'    => is_array( $preview['client_ids'] ?? null ) ? $preview['client_ids'] : array(),
+			'in_content'    => false,
+			'content_depth' => 0,
+			'depth'         => 0,
+			'top_index'     => 0,
 		)
 	);
 
@@ -522,13 +558,14 @@ function herd_editor_ajax_page_preview_frame() {
 
 	herd_editor_live_preview_state(
 		array(
-			'post_id'    => $post_id,
-			'title'      => $title,
-			'content'    => $content,
-			'client_ids' => $client_ids,
-			'in_content' => true,
-			'depth'      => 0,
-			'top_index'  => 0,
+			'post_id'       => $post_id,
+			'title'         => $title,
+			'content'       => $content,
+			'client_ids'    => $client_ids,
+			'in_content'    => true,
+			'content_depth' => 1,
+			'depth'         => 0,
+			'top_index'     => 0,
 		)
 	);
 	add_filter( 'render_block_data', 'herd_editor_live_preview_track_block_open', 10, 1 );
