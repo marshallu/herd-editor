@@ -1345,6 +1345,17 @@ function herd_editor_ajax_create_preview() {
 add_action( 'wp_ajax_herd_editor_create_preview', 'herd_editor_ajax_create_preview' );
 
 /**
+ * CSS that forces scroll-reveal elements to their visible resting state inside
+ * preview iframes, where IntersectionObserver triggers can leave blocks at
+ * opacity: 0.
+ *
+ * @return string
+ */
+function herd_editor_preview_reveal_css() {
+	return '[data-animate],[data-animate-item],[data-animate-group],[data-animate-group]>*,[data-animate] .opacity-0,[data-animate-group] .opacity-0,[data-aos],[data-scroll],[x-intersect]{opacity:1!important;transform:none!important;visibility:visible!important;}';
+}
+
+/**
  * Render one unsaved ACF block inside a real front-end request for the preview iframe.
  *
  * Rendering the block before `wp_head()` lets per-block callbacks enqueue their
@@ -1372,7 +1383,13 @@ function herd_editor_render_preview_frame() {
 	send_frame_options_header();
 	header( 'Content-Type: text/html; charset=' . get_option( 'blog_charset' ) );
 
-	$post_id    = (int) $preview['post'];
+	$post_id     = (int) $preview['post'];
+	$target_post = get_post( $post_id );
+	if ( $target_post instanceof WP_Post ) {
+		global $post;
+		$post = $target_post;
+		setup_postdata( $target_post );
+	}
 	$attributes = array(
 		'name' => (string) $preview['name'],
 		'data' => is_array( $preview['data'] ) ? $preview['data'] : array(),
@@ -1384,12 +1401,18 @@ function herd_editor_render_preview_frame() {
 		$block         = array( 'blockName' => $attributes['name'], 'attrs' => $attributes, 'innerBlocks' => array(), 'innerHTML' => '', 'innerContent' => array() );
 		$herd_rendered = do_blocks( serialize_block( $block ) );
 	}
+	if ( $target_post instanceof WP_Post ) {
+		wp_reset_postdata();
+	}
 
 	echo '<!doctype html><html ' . get_language_attributes() . '><head><meta charset="' . esc_attr( (string) get_option( 'blog_charset' ) ) . '">'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- core-built attribute string.
 	echo '<meta name="viewport" content="width=device-width, initial-scale=1"><base target="_blank">';
 	wp_head();
-	echo '<style>html,body{margin:0!important;padding:0;width:100%;overflow-x:hidden}body>*{box-sizing:border-box;max-width:100%}img,svg,video,iframe{max-width:100%;height:auto}</style>';
+	echo '<style>html,body{margin:0!important;padding:0;width:100%;overflow-x:hidden}body>*{box-sizing:border-box;max-width:100%}img,svg,video,iframe{max-width:100%;height:auto}' . herd_editor_preview_reveal_css() . '</style>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- static CSS rule.
 	echo '</head><body class="' . esc_attr( implode( ' ', get_body_class( 'herd-bp-frame' ) ) ) . '">';
+	if ( function_exists( 'wp_body_open' ) ) {
+		wp_body_open();
+	}
 	echo $herd_rendered; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- normal registered block renderer output.
 	wp_footer();
 	echo '</body></html>';
@@ -1472,7 +1495,7 @@ function herd_editor_ajax_preview_frame() {
 	 * what the frame wants regardless: a preview is a still, not a performance.
 	 */
 	echo '<style>html,body{margin:0;width:100%;overflow-x:hidden}body>*{box-sizing:border-box;max-width:100%}img,svg,video,iframe{max-width:100%;height:auto}'
-		. '[data-animate],[data-animate-group],[data-aos],[data-scroll]{opacity:1!important;transform:none!important}'
+		. herd_editor_preview_reveal_css() // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- static CSS rule.
 		. '*,*::before,*::after{animation:none!important;transition:none!important}</style></head><body>';
 	echo $herd_rendered; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- normal registered block renderer output.
 	echo '</body></html>';

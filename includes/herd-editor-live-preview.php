@@ -390,6 +390,11 @@ function herd_editor_live_preview_bridge_markup() {
 		outline: 2px solid #00b140 !important;
 		outline-offset: -2px !important;
 	}
+	<?php
+	if ( function_exists( 'herd_editor_preview_reveal_css' ) ) {
+		echo herd_editor_preview_reveal_css(); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- static CSS rule.
+	}
+	?>
 </style>
 <script id="herd-live-preview-bridge-script">
 (function () {

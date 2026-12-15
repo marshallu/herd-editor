@@ -280,3 +280,16 @@ test( 'screen template keeps #herd-live-preview-slot hidden by default and leave
 	assert.ok( railIndex > slotIndex && railIndex < formEnd, '#herd-rail must remain inside form#post after the preview slot' );
 	assert.match( screenPhp, /id="herd-live-preview-slot"\s+hidden/ );
 } );
+
+test( 'both block and full-page previews print reveal-on-scroll CSS so animated blocks stay visible', () => {
+	const pluginPhp = readFileSync( new URL( '../herd-editor.php', import.meta.url ), 'utf8' );
+	const livePhp = readFileSync( new URL( '../includes/herd-editor-live-preview.php', import.meta.url ), 'utf8' );
+
+	assert.match( pluginPhp, /function herd_editor_preview_reveal_css\(\)/ );
+	assert.match( pluginPhp, /\[data-animate\]/ );
+	assert.match( pluginPhp, /\[data-animate-group\]>\*/ );
+	assert.match( pluginPhp, /\[data-animate\] \.opacity-0/ );
+	assert.match( pluginPhp, /\[x-intersect\]/ );
+	assert.match( pluginPhp, /herd_editor_render_preview_frame[\s\S]*?herd_editor_preview_reveal_css\(\)/ );
+	assert.match( livePhp, /herd_editor_live_preview_bridge_markup[\s\S]*?herd_editor_preview_reveal_css\(\)/ );
+} );

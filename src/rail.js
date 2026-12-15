@@ -104,14 +104,134 @@ function selectTab( tabs, panels, name ) {
 }
 
 function revisionChangeText( change ) {
-	const title = String( change.after?.name || change.before?.name || change.id || 'Block' ).replace( /^acf\//, '' ).replace( /[-_]/g, ' ' );
+	const raw = String( change.after?.name || change.before?.name || change.id || 'Block' ).replace( /^acf\//, '' ).replace( /[-_]/g, ' ' );
+	const title = raw.charAt( 0 ).toUpperCase() + raw.slice( 1 );
 	if ( change.type === 'added' ) return `${ title } added`;
 	if ( change.type === 'removed' ) return `${ title } removed`;
 	if ( change.type === 'moved' ) return `${ title } moved`;
 	if ( change.type === 'type' ) return `Block changed from ${ change.before } to ${ change.after }`;
 	if ( change.type === 'anchor' ) return `${ title } anchor changed`;
-	if ( change.type === 'fields' ) return `${ title } fields changed`;
+	if ( change.type === 'fields' ) return title;
 	return `${ title } changed`;
+}
+
+/**
+ * Parse a native WordPress `#revisionsdiv .post-revisions > li` item into
+ * structured author/meta, timestamp link, and revision ID.
+ */
+export function parseRevisionItem( item ) {
+	if ( ! item ) return null;
+	const link = item.querySelector( 'a[href]' );
+	if ( ! link ) return null;
+	const href = link.getAttribute( 'href' ) || '';
+	const idMatch = href.match( /[?&]revision=(\d+)/ );
+	const revisionId = idMatch ? idMatch[ 1 ] : '';
+	const dateText = ( link.textContent || '' ).trim();
+
+	/* Collect text outside the link (author, relative age, optional "[Current Revision]"). */
+	const parts = [];
+	item.childNodes.forEach( ( node ) => {
+		if ( node === link || ( node.nodeType === 1 && node.contains( link ) ) ) return;
+		if ( node.nodeType === 3 || node.nodeType === 1 ) {
+			const text = ( node.textContent || '' ).trim();
+			if ( text ) parts.push( text );
+		}
+	} );
+	let rawMeta = parts.join( ' ' )
+		.replace( /\s*\(\s*$/g, '' )
+		.replace( /^\s*\)\s*/g, '' )
+		.replace( /\s*\(\s*\)\s*/g, ' ' )
+		.replace( /\s+/g, ' ' )
+		.trim();
+	const isCurrent = /\[Current Revision\]/i.test( rawMeta );
+	rawMeta = rawMeta.replace( /\[Current Revision\]/gi, '' ).replace( /[\s()]+$/g, '' ).trim();
+	const metaText = rawMeta.replace( /,\s+/, ' · ' );
+
+	return { link, href, revisionId, dateText, metaText, isCurrent };
+}
+
+/**
+ * Restructure WordPress's native `#revisionsdiv .post-revisions` list into
+ * clean two-line Herd rows while preserving the native revision links.
+ */
+export function decorateRevisionsList( panel, onCompare = null ) {
+	if ( ! panel ) return [];
+	const items = Array.from( panel.querySelectorAll( '#revisionsdiv .post-revisions > li, .post-revisions > li' ) );
+	const decorated = [];
+
+	items.forEach( ( item ) => {
+		if ( item.dataset.herdDecorated === '1' ) {
+			decorated.push( item );
+			return;
+		}
+		const parsed = parseRevisionItem( item );
+		if ( ! parsed ) return;
+
+		item.dataset.herdDecorated = '1';
+		if ( parsed.revisionId ) item.dataset.herdRevisionId = parsed.revisionId;
+		item.classList.add( 'herd-rev__item' );
+
+		const row = document.createElement( 'div' );
+		row.className = 'herd-rev__row';
+
+		const main = document.createElement( 'div' );
+		main.className = 'herd-rev__main';
+
+		const titleLine = document.createElement( 'span' );
+		titleLine.className = 'herd-rev__title';
+
+		const dateLink = parsed.link;
+		dateLink.className = 'herd-rev__date';
+		dateLink.textContent = parsed.dateText;
+		titleLine.appendChild( dateLink );
+
+		if ( parsed.isCurrent ) {
+			const badge = document.createElement( 'span' );
+			badge.className = 'herd-rev__badge';
+			badge.textContent = 'Current';
+			titleLine.appendChild( badge );
+		}
+		main.appendChild( titleLine );
+
+		if ( parsed.metaText ) {
+			const meta = document.createElement( 'span' );
+			meta.className = 'herd-rev__meta';
+			meta.textContent = parsed.metaText;
+			main.appendChild( meta );
+		}
+
+		row.appendChild( main );
+
+		if ( parsed.revisionId && typeof onCompare === 'function' ) {
+			const compareBtn = document.createElement( 'button' );
+			compareBtn.type = 'button';
+			compareBtn.className = 'herd-rev__compare';
+			compareBtn.dataset.revisionId = parsed.revisionId;
+			compareBtn.setAttribute( 'aria-pressed', 'false' );
+			compareBtn.textContent = 'Compare';
+			compareBtn.addEventListener( 'click', () => onCompare( parsed.revisionId ) );
+			row.appendChild( compareBtn );
+		}
+
+		item.replaceChildren( row );
+		decorated.push( item );
+	} );
+
+	return decorated;
+}
+
+function markSelectedRevision( panel, revisionId ) {
+	if ( ! panel ) return;
+	const selected = String( revisionId || '' );
+	panel.querySelectorAll( '.herd-rev__item' ).forEach( ( item ) => {
+		const isSelected = Boolean( selected ) && item.dataset.herdRevisionId === selected;
+		item.classList.toggle( 'is-selected', isSelected );
+		const btn = item.querySelector( '.herd-rev__compare' );
+		if ( btn ) {
+			btn.setAttribute( 'aria-pressed', isSelected ? 'true' : 'false' );
+			btn.textContent = isSelected ? 'Comparing' : 'Compare';
+		}
+	} );
 }
 
 /** Load revision metadata only when History is opened, then keep restoration in
@@ -119,24 +239,52 @@ function revisionChangeText( change ) {
 export function wireRevisionHistory() {
 	const panel = document.getElementById( 'herd-panel-history' );
 	const config = window.HerdEditor;
-	if ( !panel || !config?.postId || !config?.revisionsNonce ) return;
+	if ( ! panel ) return;
+
+	let compareById = null;
+	let pendingCompareId = '';
+	decorateRevisionsList( panel, ( id ) => {
+		if ( compareById ) {
+			compareById( id );
+		} else {
+			pendingCompareId = String( id );
+		}
+	} );
+
+	if ( ! config?.postId || ! config?.revisionsNonce ) return;
 	let loaded = false;
 	const request = async ( action, fields = {} ) => {
 		const body = new URLSearchParams( { action, nonce: config.revisionsNonce, postId: String( config.postId ), ...fields } );
 		const result = await fetch( window.ajaxurl, { method: 'POST', credentials: 'same-origin', body } ).then( ( response ) => response.json() );
-		if ( !result?.success ) throw new Error( result?.data?.message || 'History could not be loaded.' );
+		if ( ! result?.success ) throw new Error( result?.data?.message || 'History could not be loaded.' );
 		return result.data;
 	};
 	const renderChanges = ( host, changes, restoreUrl ) => {
 		host.replaceChildren();
-		if ( !changes.length ) host.append( Object.assign( document.createElement( 'p' ), { className: 'herd-history__empty', textContent: 'No block-level changes from the current version.' } ) );
-		else {
-			const list = document.createElement( 'ul' ); list.className = 'herd-history__changes';
+		if ( ! changes.length ) {
+			host.append( Object.assign( document.createElement( 'p' ), { className: 'herd-history__empty', textContent: 'No block-level changes from the current version.' } ) );
+		} else {
+			const list = document.createElement( 'ul' );
+			list.className = 'herd-history__changes';
 			changes.forEach( ( change ) => {
-				const item = Object.assign( document.createElement( 'li' ), { textContent: revisionChangeText( change ) } );
+				const item = document.createElement( 'li' );
+				item.className = 'herd-history__card';
+				const heading = Object.assign( document.createElement( 'div' ), {
+					className: 'herd-history__card-title',
+					textContent: revisionChangeText( change ),
+				} );
+				item.append( heading );
 				if ( change.type === 'fields' && change.fields?.length ) {
 					const fields = document.createElement( 'ul' );
-					change.fields.forEach( ( field ) => fields.append( Object.assign( document.createElement( 'li' ), { textContent: `${ field.label }: ${ field.before || 'empty' } → ${ field.after || 'empty' }` } ) ) );
+					fields.className = 'herd-history__fields';
+					change.fields.forEach( ( field ) => {
+						const row = document.createElement( 'li' );
+						row.className = 'herd-history__field';
+						const label = Object.assign( document.createElement( 'span' ), { className: 'herd-history__field-label', textContent: field.label } );
+						const diff = Object.assign( document.createElement( 'span' ), { className: 'herd-history__field-diff', textContent: `${ field.before || 'Empty' } → ${ field.after || 'Empty' }` } );
+						row.append( label, diff );
+						fields.append( row );
+					} );
 					item.append( fields );
 				}
 				list.append( item );
@@ -144,30 +292,67 @@ export function wireRevisionHistory() {
 			host.append( list );
 		}
 		if ( restoreUrl ) {
-			const link = Object.assign( document.createElement( 'a' ), { className: 'button', href: restoreUrl, textContent: 'Open native revision restore' } );
+			const link = Object.assign( document.createElement( 'a' ), {
+				className: 'herd-btn herd-history__restore',
+				href: restoreUrl,
+				textContent: 'Open native revision restore',
+			} );
 			host.append( link );
 		}
 	};
 	const load = async () => {
 		if ( loaded ) return;
 		loaded = true;
-		const module = document.createElement( 'section' ); module.className = 'herd-history';
-		module.append( Object.assign( document.createElement( 'p' ), { textContent: 'Loading revisions…' } ) ); panel.prepend( module );
+		const module = document.createElement( 'section' );
+		module.className = 'herd-history';
+		module.append( Object.assign( document.createElement( 'p' ), { className: 'herd-history__status', textContent: 'Loading revisions…' } ) );
+		panel.prepend( module );
 		try {
 			const { revisions } = await request( 'herd_editor_revisions' );
 			module.replaceChildren();
-			if ( !revisions.length ) { module.append( Object.assign( document.createElement( 'p' ), { textContent: 'No revisions yet.' } ) ); return; }
-			const select = document.createElement( 'select' ); select.setAttribute( 'aria-label', 'Compare revision' );
+			if ( ! revisions.length ) {
+				module.append( Object.assign( document.createElement( 'p' ), { className: 'herd-history__empty', textContent: 'No revisions yet.' } ) );
+				return;
+			}
+			const heading = Object.assign( document.createElement( 'h3' ), { className: 'herd-history__heading', textContent: 'Compare revisions' } );
+			const select = document.createElement( 'select' );
+			select.className = 'herd-history__select';
+			select.setAttribute( 'aria-label', 'Compare revision' );
 			select.append( Object.assign( document.createElement( 'option' ), { value: '', textContent: 'Choose a revision…' } ) );
-			revisions.forEach( ( revision ) => select.append( Object.assign( document.createElement( 'option' ), { value: revision.id, textContent: `${ revision.date } · ${ revision.author }` } ) ) );
-			const results = document.createElement( 'div' ); results.className = 'herd-history__results';
-			select.addEventListener( 'change', async () => {
-				if ( !select.value ) return results.replaceChildren();
-				results.textContent = 'Comparing revisions…';
-				try { const comparison = await request( 'herd_editor_revision_compare', { revisionId: select.value } ); renderChanges( results, comparison.changes || [], comparison.restoreUrl ); } catch ( error ) { results.textContent = error.message; }
-			} );
-			module.append( Object.assign( document.createElement( 'h3' ), { textContent: 'Compare revisions' } ), select, results );
-		} catch ( error ) { module.textContent = error.message; }
+			revisions.forEach( ( revision ) => select.append( Object.assign( document.createElement( 'option' ), { value: String( revision.id ), textContent: `${ revision.date } · ${ revision.author }` } ) ) );
+			const results = document.createElement( 'div' );
+			results.className = 'herd-history__results';
+
+			const runCompare = async ( revisionId ) => {
+				const id = String( revisionId || '' );
+				select.value = id;
+				markSelectedRevision( panel, id );
+				if ( ! id ) {
+					results.replaceChildren();
+					return;
+				}
+				results.replaceChildren( Object.assign( document.createElement( 'p' ), { className: 'herd-history__status', textContent: 'Comparing revisions…' } ) );
+				try {
+					const comparison = await request( 'herd_editor_revision_compare', { revisionId: id } );
+					renderChanges( results, comparison.changes || [], comparison.restoreUrl );
+				} catch ( error ) {
+					results.replaceChildren( Object.assign( document.createElement( 'p' ), { className: 'herd-history__status', textContent: error.message } ) );
+				}
+			};
+			compareById = ( id ) => {
+				const next = select.value === String( id ) ? '' : String( id );
+				runCompare( next );
+			};
+			select.addEventListener( 'change', () => runCompare( select.value ) );
+			module.append( heading, select, results );
+			if ( pendingCompareId ) {
+				const initial = pendingCompareId;
+				pendingCompareId = '';
+				runCompare( initial );
+			}
+		} catch ( error ) {
+			module.replaceChildren( Object.assign( document.createElement( 'p' ), { className: 'herd-history__status', textContent: error.message } ) );
+		}
 	};
 	window.addEventListener( 'herd:rail-tab-selected', ( event ) => { if ( event.detail?.tab === 'history' ) load(); } );
 	if ( document.getElementById( 'herd-tab-history' )?.getAttribute( 'aria-selected' ) === 'true' ) load();

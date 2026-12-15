@@ -33,6 +33,10 @@
 	color: var(--herd-ink);
 }
 
+.herd-rail__tab:focus-visible {
+	outline-offset: -2px;
+}
+
 .herd-rail__tab[aria-selected="true"] {
 	background: var(--herd-surface);
 	border-bottom-color: var(--herd-green);
@@ -214,15 +218,220 @@
 }
 
 .herd-history {
-	border-bottom: 1px solid var(--herd-line-soft);
-	padding: 14px;
+	padding: 10px 0 14px;
 }
 
-.herd-history h3 { font-size: 13px; margin: 0 0 10px; }
-.herd-history select { max-width: 100%; width: 100%; }
-.herd-history__results { margin-top: 12px; }
-.herd-history__changes { margin: 0 0 12px 1.2em; }
-.herd-history__changes li { margin: 0 0 6px; }
+.herd-history__heading {
+	color: var(--herd-ink-3);
+	font-size: 11px;
+	font-weight: 600;
+	letter-spacing: .07em;
+	margin: 0 0 8px;
+	text-transform: uppercase;
+}
+
+.herd-history select {
+	background-color: var(--herd-surface);
+	border: 1px solid var(--herd-line);
+	border-radius: var(--herd-r-sm);
+	color: var(--herd-ink);
+	font-size: 13px;
+	height: var(--herd-control-h);
+	max-width: 100%;
+	padding: 0 28px 0 10px;
+	width: 100%;
+}
+
+.herd-history__results:not(:empty) {
+	margin-top: 12px;
+}
+
+.herd-history__empty,
+.herd-history__status {
+	color: var(--herd-ink-3);
+	font-size: 12px;
+	margin: 0;
+}
+
+.herd-history__changes {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	list-style: none;
+	margin: 0 0 12px;
+	padding: 0;
+}
+
+.herd-history__card {
+	background: var(--herd-tint);
+	border: 1px solid var(--herd-line-soft);
+	border-radius: var(--herd-r-sm);
+	margin: 0;
+	padding: 8px 10px;
+}
+
+.herd-history__card-title {
+	color: var(--herd-ink);
+	font-size: 12px;
+	font-weight: 500;
+}
+
+.herd-history__fields {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	list-style: none;
+	margin: 6px 0 0;
+	padding: 6px 0 0;
+	border-top: 1px solid var(--herd-line-soft);
+}
+
+.herd-history__field {
+	display: flex;
+	flex-direction: column;
+	gap: 1px;
+	margin: 0;
+}
+
+.herd-history__field-label {
+	color: var(--herd-ink-3);
+	font-size: 11px;
+	font-weight: 500;
+}
+
+.herd-history__field-diff {
+	color: var(--herd-ink-2);
+	font-size: 12px;
+	overflow-wrap: anywhere;
+}
+
+.herd-history__restore {
+	box-sizing: border-box;
+	display: inline-flex;
+	font-size: 12px;
+	justify-content: center;
+	text-decoration: none;
+	width: 100%;
+}
+
+/* Native WordPress #revisionsdiv list inside the History tab. */
+.herd-editor-screen .herd-rail__panel #revisionsdiv .inside {
+	margin: 0;
+	padding: 0;
+}
+
+.herd-editor-screen .herd-rail__panel .post-revisions {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+}
+
+.herd-editor-screen .herd-rail__panel .post-revisions > li {
+	border-top: 1px solid var(--herd-line-soft);
+	color: var(--herd-ink-2);
+	font-size: 12px;
+	line-height: 1.45;
+	margin: 0;
+	padding: 9px 0;
+}
+
+.herd-editor-screen .herd-rail__panel .post-revisions > li:first-child {
+	border-top: 0;
+	padding-top: 4px;
+}
+
+/* Fallback when JS has not restructured the list: hide WordPress's blank avatar space. */
+.herd-editor-screen .herd-rail__panel .post-revisions > li > img.avatar {
+	display: none;
+}
+
+.herd-rev__item {
+	border-radius: var(--herd-r-sm);
+	transition: background-color 120ms ease-out;
+}
+
+.herd-rev__item.is-selected {
+	background: var(--herd-green-tint);
+	margin: 0 -8px;
+	padding: 9px 8px !important;
+}
+
+.herd-rev__row {
+	align-items: center;
+	display: flex;
+	gap: 8px;
+	justify-content: space-between;
+}
+
+.herd-rev__main {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	gap: 2px;
+	min-width: 0;
+}
+
+.herd-rev__title {
+	align-items: center;
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+
+.herd-rev__date {
+	color: var(--herd-ink);
+	font-size: 12px;
+	font-weight: 500;
+	text-decoration: none;
+}
+
+.herd-rev__date:hover {
+	color: var(--herd-green-ink);
+	text-decoration: underline;
+}
+
+.herd-rev__meta {
+	align-items: center;
+	color: var(--herd-ink-3);
+	display: flex;
+	flex-wrap: wrap;
+	font-size: 11px;
+	gap: 6px;
+}
+
+.herd-rev__badge {
+	background: var(--herd-canvas);
+	border: 1px solid var(--herd-line);
+	border-radius: 3px;
+	color: var(--herd-ink-2);
+	font-size: 10px;
+	line-height: 1.2;
+	padding: 1px 5px;
+}
+
+.herd-rev__compare {
+	background: var(--herd-surface);
+	border: 1px solid var(--herd-line);
+	border-radius: var(--herd-r-sm);
+	color: var(--herd-ink-2);
+	cursor: pointer;
+	flex: none;
+	font: inherit;
+	font-size: 11px;
+	padding: 3px 8px;
+}
+
+.herd-rev__compare:hover {
+	background: var(--herd-tint);
+	border-color: var(--herd-line-hover);
+	color: var(--herd-ink);
+}
+
+.herd-rev__item.is-selected .herd-rev__compare {
+	background: var(--herd-surface);
+	border-color: var(--herd-green-line);
+	color: var(--herd-green-ink);
+}
 
 .herd-editor-screen .herd-main__boxes .postbox {
 	border-color: var(--herd-line);
