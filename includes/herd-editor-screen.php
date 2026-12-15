@@ -258,6 +258,9 @@ $herd_saved       = herd_editor_saved_notice( $post );
 				<div class="herd-main__boxes" id="herd-main-boxes"></div>
 			</main>
 
+			<?php /* Portal host for the split-screen live preview divider and iframe pane. */ ?>
+			<div class="herd-live-preview-slot" id="herd-live-preview-slot" hidden></div>
+
 			<aside class="herd-rail" id="herd-rail">
 				<div class="herd-rail__tabs" role="tablist" aria-label="<?php esc_attr_e( 'Post settings', 'herd-editor' ); ?>" hidden>
 					<?php foreach ( $herd_tabs as $herd_tab_id => $herd_tab_label ) : ?>

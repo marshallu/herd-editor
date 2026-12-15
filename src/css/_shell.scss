@@ -300,6 +300,38 @@
 
 /* ---------- view menu ---------- */
 
+.herd-bar__modebtn {
+	align-items: center;
+	background: var(--herd-surface);
+	border: 1px solid var(--herd-line);
+	border-radius: var(--herd-r);
+	color: var(--herd-ink);
+	cursor: pointer;
+	display: inline-flex;
+	font: inherit;
+	font-size: 13px;
+	gap: 5px;
+	padding: 5px 10px;
+	white-space: nowrap;
+}
+
+.herd-bar__modebtn:hover {
+	background: var(--herd-canvas);
+	border-color: var(--herd-line-hover);
+}
+
+.herd-bar__modebtn.is-on {
+	background: var(--herd-green-tint);
+	border-color: var(--herd-green-line);
+	color: var(--herd-green-ink);
+}
+
+.herd-bar__modebtn .dashicons {
+	font-size: 15px;
+	height: 15px;
+	width: 15px;
+}
+
 .herd-viewmenu {
 	display: flex;
 	position: relative;
@@ -393,6 +425,7 @@
 .herd-bar__slug-text:focus-visible,
 .herd-bar__slug-edit:focus-visible,
 .herd-bar__history .herd-iconbtn:focus-visible,
+.herd-bar__modebtn:focus-visible,
 .herd-viewmenu__trigger:focus-visible,
 .herd-bar__native .button:focus-visible {
 	outline: 2px solid var(--herd-green);

@@ -286,6 +286,11 @@
 	border-color: var(--herd-line-hover);
 }
 
+.herd-block.is-preview-active {
+	border-color: var(--herd-green);
+	box-shadow: 0 0 0 1px var(--herd-green);
+}
+
 .herd-block.is-dragging {
 	opacity: .4;
 }

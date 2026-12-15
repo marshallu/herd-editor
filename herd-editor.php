@@ -158,6 +158,12 @@ require_once HERD_EDITOR_DIR . 'includes/herd-editor-default.php';
  */
 require_once HERD_EDITOR_DIR . 'includes/herd-editor-saved.php';
 
+/*
+ * Full-page live split-screen preview. Loaded globally because the preview
+ * iframe routes through front-end `template_redirect` as well as admin-ajax.
+ */
+require_once HERD_EDITOR_DIR . 'includes/herd-editor-live-preview.php';
+
 /**
  * A post type list with the blanks and duplicates taken out.
  *

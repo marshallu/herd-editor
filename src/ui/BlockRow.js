@@ -24,6 +24,7 @@ export function BlockRow( {
 	searchTerm,
 	hidden,
 	isOpen,
+	isPreviewActive = false,
 	keepBodyMounted,
 	childrenExpanded,
 	hasChildren,
@@ -54,6 +55,7 @@ export function BlockRow( {
 } ) {
 	const classes = [ 'herd-block' ];
 	if ( isOpen ) classes.push( 'is-open' );
+	if ( isPreviewActive ) classes.push( 'is-preview-active' );
 	if ( isLifted ) classes.push( 'is-lifted' );
 	if ( isDragging ) classes.push( 'is-dragging' );
 	if ( dropEdge ) classes.push( `is-droptarget-${ dropEdge }` );
@@ -64,6 +66,7 @@ export function BlockRow( {
 	return el( 'li', {
 		className: classes.join( ' ' ),
 		style: { '--herd-depth': depth },
+		onFocus,
 		onDragOver: canReorder ? onDragOver : undefined,
 		onDragLeave: canReorder ? onDragLeave : undefined,
 		onDrop: canReorder ? onDrop : undefined,

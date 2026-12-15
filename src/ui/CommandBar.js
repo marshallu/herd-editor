@@ -10,7 +10,7 @@
  */
 
 import { createElement } from '@wordpress/element';
-import { IconButton } from './primitives.js';
+import { Dashicon, IconButton } from './primitives.js';
 import { ViewMenu } from './ViewMenu.js';
 
 const el = createElement;
@@ -63,6 +63,10 @@ export function BarTools( {
 	menuOpen,
 	onMenuOpen,
 	onMenuClose,
+	livePreviewOpen = false,
+	onToggleLivePreview = null,
+	settingsDrawerOpen = false,
+	onToggleSettingsDrawer = null,
 } ) {
 	return el( 'span', { className: 'herd-bar__tools' },
 		/*
@@ -84,6 +88,22 @@ export function BarTools( {
 		el( 'span', { className: 'herd-bar__history', role: 'group', 'aria-label': 'History' },
 			el( IconButton, { icon: 'undo', label: 'Undo', title: 'Undo (Ctrl/Cmd+Z)', className: 'herd-iconbtn herd-iconbtn--start', disabled: ! canUndo, onClick: onUndo } ),
 			el( IconButton, { icon: 'redo', label: 'Redo', title: 'Redo (Ctrl/Cmd+Shift+Z)', className: 'herd-iconbtn herd-iconbtn--end', disabled: ! canRedo, onClick: onRedo } ) ),
+
+		livePreviewOpen && onToggleSettingsDrawer && el( 'button', {
+			type: 'button',
+			className: `herd-bar__modebtn${ settingsDrawerOpen ? ' is-on' : '' }`,
+			'aria-pressed': settingsDrawerOpen,
+			'aria-controls': 'herd-rail',
+			onClick: onToggleSettingsDrawer,
+		}, el( Dashicon, { icon: 'admin-settings' } ), el( 'span', null, 'Settings' ) ),
+
+		onToggleLivePreview && el( 'button', {
+			type: 'button',
+			className: `herd-bar__modebtn${ livePreviewOpen ? ' is-on' : '' }`,
+			'aria-pressed': livePreviewOpen,
+			'aria-controls': 'herd-live-preview-slot',
+			onClick: onToggleLivePreview,
+		}, el( Dashicon, { icon: 'columns' } ), el( 'span', null, 'Live Preview' ) ),
 
 		el( ViewMenu, { viewUrl, singular, isOpen: menuOpen, onOpen: onMenuOpen, onClose: onMenuClose } ) );
 }

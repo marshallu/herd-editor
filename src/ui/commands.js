@@ -42,6 +42,7 @@ export function createCommandRegistry( actions ) {
 	return [
 		command( { id: 'find-blocks', label: 'Find blocks', shortcut: '/', run: actions.find } ),
 		command( { id: 'toggle-outline', label: 'Toggle document outline', run: actions.toggleOutline } ),
+		command( { id: 'toggle-live-preview', label: 'Toggle live split-screen preview', run: actions.toggleLivePreview } ),
 		command( { id: 'insert', label: 'Insert a block', available: ( context ) => !! context.canInsert, run: actions.insert } ),
 		command( { id: 'expand-all', label: 'Expand all blocks', run: actions.expandAll } ),
 		command( { id: 'collapse-all', label: 'Collapse all blocks', run: actions.collapseAll } ),

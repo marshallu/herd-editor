@@ -17,6 +17,7 @@ import { outlineRows } from './outline-data.js';
 import { DocumentOutline } from './DocumentOutline.js';
 import { MoveDialog } from './MoveDialog.js';
 import { PreviewDrawer } from './PreviewDrawer.js';
+import { LivePreviewPane, readSavedSplitPercent, saveSplitPercent, topLevelClientIds } from './LivePreviewPane.js';
 import { CommandPalette } from './CommandPalette.js';
 import { DuplicationDialog } from './DuplicationDialog.js';
 import { ConfirmDialog } from './ConfirmDialog.js';
@@ -88,6 +89,10 @@ export function HerdEditorApp( { config } ) {
 	const [ activeOutlineId, setActiveOutlineId ] = useState( null );
 	const [ movingId, setMovingId ] = useState( null );
 	const [ preview, setPreview ] = useState( null );
+	const [ livePreviewOpen, setLivePreviewOpen ] = useState( false );
+	const [ settingsDrawerOpen, setSettingsDrawerOpen ] = useState( false );
+	const [ splitPercent, setSplitPercent ] = useState( () => readSavedSplitPercent() );
+	const [ postTitle, setPostTitle ] = useState( () => document.getElementById( 'title' )?.value ?? '' );
 	const [ commandPaletteOpen, setCommandPaletteOpen ] = useState( false );
 	const [ duplicationReview, setDuplicationReview ] = useState( null );
 	const [ confirmDialog, setConfirmDialog ] = useState( null );
@@ -671,6 +676,41 @@ export function HerdEditorApp( { config } ) {
 			return next;
 		} );
 	};
+	const toggleLivePreview = () => {
+		setLivePreviewOpen( ( current ) => {
+			const next = ! current;
+			if ( next ) {
+				setPreview( null );
+				setPostTitle( document.getElementById( 'title' )?.value ?? '' );
+				setAnnouncement( 'Live split-screen preview opened.' );
+			} else {
+				setSettingsDrawerOpen( false );
+				setAnnouncement( 'Live split-screen preview closed.' );
+			}
+			return next;
+		} );
+	};
+	const handleSplitChange = ( nextPct ) => {
+		const saved = saveSplitPercent( nextPct );
+		setSplitPercent( saved );
+	};
+	const selectBlockFromPreview = ( clientId ) => {
+		const block = controller.find( clientId );
+		if ( ! block ) return;
+		const metadata = config.blockTypes[ block.name ] || {};
+		const adapter = adapterFor( block, metadata );
+		setOpenPanels( ( current ) => new Set( current ).add( clientId ) );
+		if ( adapter.id === 'acf' ) {
+			setVisitedAcfPanels( ( current ) => new Set( current ).add( clientId ) );
+		}
+		setFocusedId( clientId );
+		setActiveOutlineId( clientId );
+		requestAnimationFrame( () => {
+			const node = rowRefs.current.get( clientId );
+			node?.scrollIntoView?.( { behavior: 'smooth', block: 'nearest' } );
+			node?.focus?.();
+		} );
+	};
 	const focusAt = ( index ) => focusId( rows[ Math.max( 0, Math.min( index, rows.length - 1 ) ) ]?.block.clientId );
 	// Inserting, duplicating and deleting rearrange the list without touching any
 	// other block's data, so the forms already mounted are still correct and stay
@@ -985,8 +1025,57 @@ export function HerdEditorApp( { config } ) {
 		window.addEventListener( 'keydown', onShortcut );
 		return () => window.removeEventListener( 'keydown', onShortcut );
 	}, [ modalOpen, generation ] );
+	useEffect( () => {
+		const screen = document.querySelector( '.herd-editor-screen' );
+		const slot = document.getElementById( 'herd-live-preview-slot' );
+		document.body.classList.toggle( 'herd-live-preview-mode', livePreviewOpen );
+		screen?.classList.toggle( 'herd-live-preview-mode', livePreviewOpen );
+		screen?.classList.toggle( 'herd-rail-drawer-open', livePreviewOpen && settingsDrawerOpen );
+		if ( screen ) {
+			if ( livePreviewOpen ) {
+				screen.style.setProperty( '--herd-split-pct', `${ splitPercent }%` );
+			} else {
+				screen.style.removeProperty( '--herd-split-pct' );
+			}
+		}
+		if ( slot ) {
+			slot.hidden = ! livePreviewOpen;
+		}
+		return () => {
+			document.body.classList.remove( 'herd-live-preview-mode' );
+			screen?.classList.remove( 'herd-live-preview-mode', 'herd-rail-drawer-open' );
+			screen?.style.removeProperty( '--herd-split-pct' );
+			if ( slot ) slot.hidden = true;
+		};
+	}, [ livePreviewOpen, settingsDrawerOpen, splitPercent ] );
+
+	useEffect( () => {
+		if ( ! livePreviewOpen ) return undefined;
+		const titleInput = document.getElementById( 'title' );
+		if ( ! titleInput ) return undefined;
+		const onInput = () => setPostTitle( titleInput.value );
+		titleInput.addEventListener( 'input', onInput );
+		return () => titleInput.removeEventListener( 'input', onInput );
+	}, [ livePreviewOpen ] );
+
+	useEffect( () => {
+		if ( ! livePreviewOpen || ! settingsDrawerOpen ) return undefined;
+		const onKey = ( event ) => {
+			if ( event.key === 'Escape' ) {
+				event.preventDefault();
+				setSettingsDrawerOpen( false );
+			}
+		};
+		window.addEventListener( 'keydown', onKey );
+		return () => window.removeEventListener( 'keydown', onKey );
+	}, [ livePreviewOpen, settingsDrawerOpen ] );
+
+	const previewContent = useMemo( () => ( livePreviewOpen ? controller.serialize() : '' ), [ livePreviewOpen, generation ] );
+	const previewClientIds = useMemo( () => ( livePreviewOpen ? topLevelClientIds( controller.blocks ) : [] ), [ livePreviewOpen, generation ] );
+	const hiddenBlockCount = useMemo( () => ( livePreviewOpen ? named.filter( ( row ) => isHidden( row.block ) ).length : 0 ), [ livePreviewOpen, named ] );
+
 	const commands = createCommandRegistry( {
-		find: () => searchRef.current?.focus(), toggleOutline, insert: () => setOpenGap( named.length ), expandAll: () => expandAll(), collapseAll,
+		find: () => searchRef.current?.focus(), toggleOutline, toggleLivePreview, insert: () => setOpenGap( named.length ), expandAll: () => expandAll(), collapseAll,
 		duplicate: () => requestDuplicate( selectedBlock ), remove: () => deleteBlock( selectedBlock ), move: () => setMovingId( selectedBlock?.clientId || null ),
 		preview: () => openBlockPreview( selectedBlock ), toggleVisibility: () => toggleBlockVisibility( selectedBlock ),
 		nextValidation: () => { const result = validationErrors.find( ( item ) => item.blockId ); if ( result ) { setOpenPanels( ( current ) => new Set( current ).add( result.blockId ) ); focusId( result.blockId ); } },
@@ -1058,7 +1147,13 @@ export function HerdEditorApp( { config } ) {
 			setOpenGap( null );
 		},
 		onMenuClose: () => setMenuOpen( false ),
+		livePreviewOpen,
+		onToggleLivePreview: toggleLivePreview,
+		settingsDrawerOpen,
+		onToggleSettingsDrawer: () => setSettingsDrawerOpen( ( value ) => ! value ),
 	} );
+	const livePreviewSlot = document.getElementById( 'herd-live-preview-slot' );
+	const colsTarget = livePreviewSlot?.parentElement || document.body;
 
 	return el( 'main', { className: 'herd-editor', 'aria-label': 'Herd block editor' },
 		barTarget && createPortal( barTools, barTarget ),
@@ -1153,6 +1248,7 @@ export function HerdEditorApp( { config } ) {
 				matchLabel: row.match?.location,
 				searchTerm: search,
 				isOpen: openPanels.has( block.clientId ),
+				isPreviewActive: livePreviewOpen && focusedId === block.clientId,
 				keepBodyMounted: retainAcfForm,
 				childrenExpanded: expandedChildren.has( block.clientId ),
 				hasChildren: block.innerBlocks.length > 0,
@@ -1251,6 +1347,23 @@ export function HerdEditorApp( { config } ) {
 		}, '+ Add block' ) ),
 
 		outlineOpen && el( DocumentOutline, { rows: outline, activeId: activeOutlineId || focusedId, onSelect: selectOutlineRow, onClose: toggleOutline } ) ),
+		livePreviewOpen && livePreviewSlot && createPortal( el( LivePreviewPane, {
+			postId: config.postId,
+			nonce: config.previewNonce,
+			content: previewContent,
+			title: postTitle,
+			clientIds: previewClientIds,
+			activeBlockId: focusedId,
+			hiddenCount: hiddenBlockCount,
+			splitPercent,
+			onSplitChange: handleSplitChange,
+			onSelectBlock: selectBlockFromPreview,
+		} ), livePreviewSlot ),
+		livePreviewOpen && settingsDrawerOpen && createPortal( el( 'div', {
+			className: 'herd-rail-backdrop',
+			'aria-hidden': true,
+			onClick: () => setSettingsDrawerOpen( false ),
+		} ), colsTarget ),
 		/* Portalled for the reason the move dialog is: rendered inside .herd-main,
 		 * this drew underneath the sticky rail. */
 		preview && createPortal( el( PreviewDrawer, {
