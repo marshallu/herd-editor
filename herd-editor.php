@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Herd Editor
  * Description: A dedicated Herd Editor mode for editing existing ACF blocks alongside Classic and Block Editor.
- * Version: 1.4.0
+ * Version: 1.4.1
  * Requires at least: 6.5
  * Tested up to: 7.2
  * Requires PHP: 8.2
@@ -14,7 +14,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'HERD_EDITOR_VERSION', '1.4.0' );
+define( 'HERD_EDITOR_VERSION', '1.4.1' );
 define( 'HERD_EDITOR_URL', plugin_dir_url( __FILE__ ) );
 /** This file's path, for the activation and deactivation hooks in includes/herd-editor-spacer.php. */
 define( 'HERD_EDITOR_FILE', __FILE__ );
@@ -1386,8 +1386,7 @@ function herd_editor_render_preview_frame() {
 	$post_id     = (int) $preview['post'];
 	$target_post = get_post( $post_id );
 	if ( $target_post instanceof WP_Post ) {
-		global $post;
-		$post = $target_post;
+		$GLOBALS['post'] = $target_post; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- template tags in the block renderer read the global; wp_reset_postdata() below restores it.
 		setup_postdata( $target_post );
 	}
 	$attributes = array(
