@@ -47,6 +47,8 @@ export function createCommandRegistry( actions ) {
 		command( { id: 'expand-all', label: 'Expand all blocks', run: actions.expandAll } ),
 		command( { id: 'collapse-all', label: 'Collapse all blocks', run: actions.collapseAll } ),
 		command( { id: 'duplicate', label: 'Duplicate selected block', available: ( context ) => !! context.selected?.canDuplicate, run: actions.duplicate } ),
+		command( { id: 'copy', label: 'Copy selected block for pasting across pages', available: ( context ) => !! context.selected?.canCopy, run: actions.copy } ),
+		command( { id: 'paste', label: 'Paste copied block', available: ( context ) => !! context.canPaste, run: actions.paste } ),
 		command( { id: 'delete', label: 'Delete selected block', available: ( context ) => !! context.selected?.canDelete, run: actions.remove } ),
 		command( { id: 'move', label: 'Move selected block', available: ( context ) => !! context.selected?.canMove, run: actions.move } ),
 		command( { id: 'preview', label: 'Preview selected block', available: ( context ) => !! context.selected?.canPreview, run: actions.preview } ),

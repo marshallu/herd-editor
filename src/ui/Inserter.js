@@ -1,19 +1,23 @@
 /**
  * The block picker, anchored to an insertion point.
  *
- * This component owns no position of its own — InsertPoint places it against the
- * gap the block will land in. It is mounted only while open, so the search box
- * and the highlight reset for free every time.
+ * Shows searchable grouped ACF blocks with descriptions on the left, a live
+ * preview & detail pane for the highlighted block on the right, and a quick
+ * paste card at the top whenever the cross-page block clipboard holds a copy.
  */
 
 import { createElement, useEffect, useMemo, useRef, useState } from '@wordpress/element';
 import { canAddBlock } from '../adapters.js';
 import { iconOf, titleFor } from './blocks.js';
-import { BlockIcon, StarIcon } from './primitives.js';
+import { BlockIcon, Dashicon, StarIcon } from './primitives.js';
 import { orderedEligible } from './inserter-preferences.js';
+import { getCachedPreview, setCachedPreview } from './PreviewDrawer.js';
 
 const el = createElement;
 let instances = 0;
+
+/** Debounce automatic example-block preview fetches so fast arrowing stays quiet. */
+const EXAMPLE_PREVIEW_DELAY_MS = 250;
 
 /** Split a title around the search term so the match can be marked. */
 function highlight( name, term, key ) {
@@ -27,9 +31,41 @@ function highlight( name, term, key ) {
 	];
 }
 
-export function Inserter( { catalog, counts, groupOrder = [], favorites = [], recent = [], structuralPolicy = {}, onToggleFavorite, onInsert, onClose } ) {
+/**
+ * Pure helper describing how the picker should preview a given block type.
+ */
+export function inserterPreviewMode( metadata ) {
+	if ( ! metadata ) return 'none';
+	if ( metadata.previewImage ) return 'image';
+	if ( metadata.exampleData && typeof metadata.exampleData === 'object' && Object.keys( metadata.exampleData ).length > 0 ) {
+		return 'example';
+	}
+	return 'ondemand';
+}
+
+export function Inserter( {
+	catalog,
+	counts,
+	groupOrder = [],
+	favorites = [],
+	recent = [],
+	structuralPolicy = {},
+	postId = 0,
+	previewNonce = '',
+	previewContext = {},
+	clipboardEntry = null,
+	clipboardPaste = null,
+	onPasteClipboard = null,
+	onClearClipboard = null,
+	onToggleFavorite,
+	onInsert,
+	onClose,
+} ) {
 	const [ query, setQuery ] = useState( '' );
 	const [ highlighted, setHighlighted ] = useState( 0 );
+	const [ inspectedName, setInspectedName ] = useState( '' );
+	const [ previewState, setPreviewState ] = useState( { name: '', status: 'idle', frameUrl: '' } );
+	const [ requestedPreviewName, setRequestedPreviewName ] = useState( '' );
 	const [ baseId ] = useState( () => `herd-inserter-${ ++instances }` );
 	const bodyRef = useRef( null );
 
@@ -46,22 +82,11 @@ export function Inserter( { catalog, counts, groupOrder = [], favorites = [], re
 			 * ACF blocks only, and this is load-bearing rather than vestigial:
 			 * a panel is ACF's own form, fetched over `acf/ajax/fetch-block`.
 			 * A core block has no such form, so offering one here would list a
-			 * choice that cannot open. The block's category decides its group,
-			 * which means Herd's groups are only ever the categories ACF blocks
-			 * declare -- and why the curated-map filter still has a job.
+			 * choice that cannot open.
 			 */
 			.filter( ( [ name, metadata ] ) => name.startsWith( 'acf/' ) && metadata.registered )
-			// `inserter: false` is an explicit policy decision, unlike a block
-			// that is merely at its one-instance limit and should explain why.
 			.filter( ( [ name, metadata ] ) => metadata.inserter !== false && structuralPolicy.insert !== false && structuralPolicy.blocks?.[ name ]?.insert !== false );
 
-		/*
-		 * Search is two passes, because a description is too blunt to be part
-		 * of the first one: a theme that gives every block "<Theme> <Name>
-		 * block." would match its whole catalogue on the theme's own name. So
-		 * titles, names, groups and block.json keywords answer first, and the
-		 * description only gets a say when that found nothing at all.
-		 */
 		const primary = ( name, m ) => `${ m.title } ${ name } ${ m.group } ${ ( m.keywords || [] ).join( ' ' ) }`
 			.toLowerCase().includes( term );
 		const secondary = ( name, m ) => String( m.description || '' ).toLowerCase().includes( term );
@@ -70,18 +95,18 @@ export function Inserter( { catalog, counts, groupOrder = [], favorites = [], re
 		if ( term && ! matches.length ) matches = candidates.filter( ( [ name, m ] ) => secondary( name, m ) );
 		matches = matches.sort( ( a, b ) => ( a[ 1 ].title || a[ 0 ] ).localeCompare( b[ 1 ].title || b[ 0 ] ) );
 
-		// Any group the order does not name still gets drawn, after the ones it does.
 		const seen = matches.map( ( [ , metadata ] ) => metadata.group || '' );
 		const labels = [ ...groupOrder, ...seen.filter( ( label ) => ! groupOrder.includes( label ) ) ];
 
 		const nextFlat = [];
 		const nextGroups = [];
-		/* Preferences are useful browsing shortcuts, never a search-ranking rule. */
-		if ( !term ) {
+		if ( ! term ) {
 			const preferred = [ [ 'Favorites', orderedEligible( favorites, catalog, counts ) ], [ 'Recent', orderedEligible( recent, catalog, counts ) ] ];
 			for ( const [ label, names ] of preferred ) {
 				const items = names.map( ( name ) => {
-					const metadata = catalog[ name ]; const index = nextFlat.length; nextFlat.push( name );
+					const metadata = catalog[ name ];
+					const index = nextFlat.length;
+					nextFlat.push( name );
 					return { name, metadata, disabled: false, index };
 				} );
 				if ( items.length ) nextGroups.push( { label, items, preferred: true } );
@@ -99,15 +124,103 @@ export function Inserter( { catalog, counts, groupOrder = [], favorites = [], re
 			if ( items.length ) nextGroups.push( { label, items } );
 		}
 		return { groups: nextGroups, flat: nextFlat };
-	}, [ catalog, counts, favorites, recent, groupOrder, term ] );
+	}, [ catalog, counts, favorites, recent, groupOrder, structuralPolicy, term ] );
 
 	useEffect( () => setHighlighted( 0 ), [ term ] );
+
+	useEffect( () => {
+		if ( flat[ highlighted ] ) {
+			setInspectedName( flat[ highlighted ] );
+		} else if ( groups[ 0 ]?.items[ 0 ]?.name ) {
+			setInspectedName( groups[ 0 ].items[ 0 ].name );
+		} else {
+			setInspectedName( '' );
+		}
+	}, [ flat, highlighted, groups ] );
 
 	useEffect( () => {
 		bodyRef.current
 			?.querySelector( `#${ baseId }-opt-${ highlighted }` )
 			?.scrollIntoView( { block: 'nearest' } );
-	}, [ highlighted ] );
+	}, [ highlighted, baseId ] );
+
+	const activeName = inspectedName && catalog[ inspectedName ] ? inspectedName : ( flat[ highlighted ] || groups[ 0 ]?.items[ 0 ]?.name || '' );
+	const activeMeta = activeName ? catalog[ activeName ] : null;
+	const activeMode = inserterPreviewMode( activeMeta );
+	const activeCanAdd = activeName && activeMeta ? canAddBlock( activeName, activeMeta, counts ) : false;
+
+	/* Fetch a cached miniature front-end preview automatically for blocks that
+	 * declare `example` data, or on demand when the editor asks to preview one. */
+	useEffect( () => {
+		if ( ! activeName || ! activeMeta || ! postId || ! previewNonce ) {
+			setPreviewState( { name: activeName, status: 'idle', frameUrl: '' } );
+			return undefined;
+		}
+		if ( activeMode === 'image' ) {
+			setPreviewState( { name: activeName, status: 'image', frameUrl: '' } );
+			return undefined;
+		}
+		const shouldFetch = activeMode === 'example' || requestedPreviewName === activeName;
+		const dataPayload = activeMode === 'example' ? activeMeta.exampleData : {};
+		const cacheKey = `inserter-${ activeName }-${ JSON.stringify( dataPayload || {} ) }-${ JSON.stringify( previewContext || {} ) }`;
+		const cached = getCachedPreview( cacheKey );
+		if ( cached ) {
+			setPreviewState( { name: activeName, status: cached.empty && activeMode !== 'example' ? 'empty' : 'ready', frameUrl: cached.frameUrl } );
+			return undefined;
+		}
+		if ( ! shouldFetch ) {
+			setPreviewState( { name: activeName, status: 'idle', frameUrl: '' } );
+			return undefined;
+		}
+
+		let alive = true;
+		const controller = new AbortController();
+		setPreviewState( { name: activeName, status: 'loading', frameUrl: '' } );
+
+		const run = async () => {
+			try {
+				const body = new URLSearchParams( {
+					action: 'herd_editor_create_preview',
+					nonce: previewNonce,
+					postId: String( postId ),
+					blockName: activeName,
+					data: JSON.stringify( dataPayload || {} ),
+					context: JSON.stringify( {} ),
+				} );
+				const response = await fetch( window.ajaxurl, {
+					method: 'POST',
+					credentials: 'same-origin',
+					body,
+					signal: controller.signal,
+				} );
+				const result = await response.json();
+				if ( ! alive ) return;
+				if ( ! result?.success || ! result?.data?.frameUrl ) {
+					throw new Error( result?.data?.message || 'Preview unavailable.' );
+				}
+				setCachedPreview( cacheKey, {
+					frameUrl: result.data.frameUrl,
+					empty: Boolean( result.data.empty ),
+					description: result.data.description || '',
+				} );
+				setPreviewState( {
+					name: activeName,
+					status: result.data.empty && activeMode !== 'example' ? 'empty' : 'ready',
+					frameUrl: result.data.frameUrl,
+				} );
+			} catch ( error ) {
+				if ( ! alive || error?.name === 'AbortError' ) return;
+				setPreviewState( { name: activeName, status: 'error', frameUrl: '' } );
+			}
+		};
+
+		const timer = window.setTimeout( run, requestedPreviewName === activeName ? 0 : EXAMPLE_PREVIEW_DELAY_MS );
+		return () => {
+			alive = false;
+			window.clearTimeout( timer );
+			controller.abort();
+		};
+	}, [ activeName, activeMode, postId, previewNonce, requestedPreviewName ] );
 
 	const move = ( delta ) => setHighlighted( ( current ) =>
 		Math.max( 0, Math.min( current + delta, flat.length - 1 ) ) );
@@ -128,6 +241,10 @@ export function Inserter( { catalog, counts, groupOrder = [], favorites = [], re
 		}
 	};
 
+	const showClipboard = Boolean( ! term && clipboardEntry && onPasteClipboard );
+	const clipboardMeta = clipboardEntry ? catalog[ clipboardEntry.blockName ] : null;
+	const canPasteClipboard = Boolean( clipboardPaste?.ok );
+
 	return el( 'div', {
 		className: 'herd-inserter',
 		role: 'dialog',
@@ -141,7 +258,7 @@ export function Inserter( { catalog, counts, groupOrder = [], favorites = [], re
 			value: query,
 			autoFocus: true,
 			autoComplete: 'off',
-			placeholder: 'Search blocks',
+			placeholder: 'Search blocks by name, category, or description',
 			role: 'combobox',
 			'aria-expanded': true,
 			'aria-controls': `${ baseId }-results`,
@@ -150,73 +267,132 @@ export function Inserter( { catalog, counts, groupOrder = [], favorites = [], re
 			onKeyDown: onSearchKeyDown,
 		} ) ),
 
-	el( 'div', {
-		className: 'herd-inserter__body',
-		id: `${ baseId }-results`,
-		role: 'listbox',
-		'aria-label': 'Blocks',
-		ref: bodyRef,
-	},
-	groups.length
-		// A listbox may own groups, but not bare divs, so each heading and the
-		// choices under it are wrapped in a labelled role="group".
-		? groups.map( ( group ) => el( 'div', {
-			key: group.label,
-			// Favorites and Recent are shortcuts into the same catalogue below, so
-			// they are ruled off from the categories rather than blending into them.
-			className: `herd-inserter__group${ group.preferred ? ' is-preferred' : '' }`,
-			role: 'group',
-			'aria-label': group.label,
+	showClipboard && el( 'div', { className: 'herd-inserter__clipboard' },
+		el( 'div', { className: 'herd-inserter__clipboard-info' },
+			el( 'span', { className: 'herd-inserter__clipboard-kicker' }, 'From clipboard' ),
+			el( 'div', { className: 'herd-inserter__clipboard-row' },
+				el( BlockIcon, { icon: iconOf( clipboardMeta ) } ),
+				el( 'div', { className: 'herd-inserter__clipboard-text' },
+					el( 'span', { className: 'herd-inserter__clipboard-title' }, clipboardEntry.title || titleFor( { name: clipboardEntry.blockName }, catalog ) ),
+					clipboardEntry.summary && el( 'span', { className: 'herd-inserter__clipboard-sum' }, clipboardEntry.summary ) ) ) ),
+		el( 'div', { className: 'herd-inserter__clipboard-acts' },
+			canPasteClipboard
+				? el( 'button', {
+					type: 'button',
+					className: 'herd-inserter__paste-btn',
+					onClick: onPasteClipboard,
+				}, 'Paste here' )
+				: el( 'span', { className: 'herd-badge' }, clipboardPaste?.reason || 'Unavailable' ),
+			onClearClipboard && el( 'button', {
+				type: 'button',
+				className: 'herd-inserter__clear-clip',
+				'aria-label': 'Clear copied block',
+				title: 'Clear clipboard',
+				onClick: onClearClipboard,
+			}, el( Dashicon, { icon: 'no-alt' } ) ) ) ),
+
+	el( 'div', { className: 'herd-inserter__layout' },
+		el( 'div', {
+			className: 'herd-inserter__body',
+			id: `${ baseId }-results`,
+			role: 'listbox',
+			'aria-label': 'Blocks',
+			ref: bodyRef,
 		},
-		/*
-		 * A heading over the only list on screen is noise -- and on a theme
-		 * whose blocks all share one category it is also the label most likely
-		 * to be a slug nobody meant an editor to read. role="group" keeps its
-		 * aria-label either way, so a screen reader loses nothing.
-		 */
-		groups.length > 1
-			? el( 'div', { className: 'herd-inserter__grouplabel', 'aria-hidden': true }, group.label )
-			: null,
-		/*
-		 * The star cannot live inside the choice -- a button may not nest a button
-		 * -- so the two sit side by side in a row wrapper. role="presentation"
-		 * keeps that wrapper out of the accessibility tree, so the role="group"
-		 * still owns the options directly, which is the whole point of the note
-		 * above. The wrapper carries `is-selected` only so the highlight spans the
-		 * star column too; `aria-selected` stays on the option itself.
-		 */
-		group.items.map( ( { name, metadata, disabled, index } ) => {
-			const starred = favorites.includes( name );
-			return el( 'div', {
-				key: name,
-				className: `herd-inserter__row${ index === highlighted ? ' is-selected' : '' }`,
-				role: 'presentation',
+		groups.length
+			? groups.map( ( group ) => el( 'div', {
+				key: group.label,
+				className: `herd-inserter__group${ group.preferred ? ' is-preferred' : '' }`,
+				role: 'group',
+				'aria-label': group.label,
 			},
-			el( 'button', {
-				id: disabled ? undefined : `${ baseId }-opt-${ index }`,
-				type: 'button',
-				role: 'option',
-				'aria-selected': index === highlighted,
-				'aria-disabled': disabled || undefined,
-				className: 'herd-inserter__choice',
-				disabled,
-				onMouseEnter: () => { if ( ! disabled ) setHighlighted( index ); },
-				onClick: () => onInsert( name ),
-			},
-			el( BlockIcon, { icon: iconOf( metadata ) } ),
-			el( 'span', { className: 'herd-inserter__title' },
-				highlight( metadata.title || titleFor( { name } ), term, name ) ),
-			disabled && el( 'span', { className: 'herd-badge' }, 'Already added' ) ),
-			// Enabled even on a block at its limit: what you can favourite and what
-			// you can insert right now are different questions.
-			onToggleFavorite && el( 'button', {
-				type: 'button',
-				className: `herd-inserter__favorite${ starred ? ' is-on' : '' }`,
-				'aria-pressed': starred,
-				'aria-label': starred ? `Remove ${ metadata.title || name } from favorites` : `Add ${ metadata.title || name } to favorites`,
-				onClick: () => onToggleFavorite( name ),
-			}, el( StarIcon, { filled: starred } ) ) );
-		} ) ) )
-		: el( 'p', { className: 'herd-empty' },
-			query ? `No block matches “${ query }”.` : 'No matching ACF blocks.' ) ) );
+			groups.length > 1
+				? el( 'div', { className: 'herd-inserter__grouplabel', 'aria-hidden': true }, group.label )
+				: null,
+			group.items.map( ( { name, metadata, disabled, index } ) => {
+				const starred = favorites.includes( name );
+				const isSelected = index >= 0 ? index === highlighted : activeName === name;
+				const desc = String( metadata.description || '' ).trim();
+				return el( 'div', {
+					key: `${ group.label }-${ name }`,
+					className: `herd-inserter__row${ isSelected ? ' is-selected' : '' }`,
+					role: 'presentation',
+					onMouseEnter: () => {
+						setInspectedName( name );
+						if ( ! disabled ) setHighlighted( index );
+					},
+				},
+				el( 'button', {
+					id: disabled ? undefined : `${ baseId }-opt-${ index }`,
+					type: 'button',
+					role: 'option',
+					'aria-selected': index === highlighted,
+					'aria-disabled': disabled || undefined,
+					className: 'herd-inserter__choice',
+					disabled,
+					onClick: () => onInsert( name ),
+				},
+				el( 'span', { className: 'herd-inserter__choice-icon' }, el( BlockIcon, { icon: iconOf( metadata ) } ) ),
+				el( 'span', { className: 'herd-inserter__choice-text' },
+					el( 'span', { className: 'herd-inserter__title' },
+						highlight( metadata.title || titleFor( { name } ), term, name ),
+						disabled && el( 'span', { className: 'herd-badge' }, 'Already added' ) ),
+					desc && el( 'span', { className: 'herd-inserter__desc' }, desc ) ) ),
+				onToggleFavorite && el( 'button', {
+					type: 'button',
+					className: `herd-inserter__favorite${ starred ? ' is-on' : '' }`,
+					'aria-pressed': starred,
+					'aria-label': starred ? `Remove ${ metadata.title || name } from favorites` : `Add ${ metadata.title || name } to favorites`,
+					onClick: () => onToggleFavorite( name ),
+				}, el( StarIcon, { filled: starred } ) ) );
+			} ) ) )
+			: el( 'p', { className: 'herd-empty' },
+				query ? `No block matches “${ query }”.` : 'No matching ACF blocks.' ) ),
+
+		activeMeta && el( 'aside', { className: 'herd-inserter__aside', 'aria-label': 'Block preview and details' },
+			el( 'div', { className: 'herd-inserter__preview' },
+				activeMode === 'image' && el( 'img', {
+					className: 'herd-inserter__preview-img',
+					src: activeMeta.previewImage,
+					alt: `${ activeMeta.title || activeName } preview`,
+					loading: 'lazy',
+				} ),
+				activeMode !== 'image' && previewState.name === activeName && previewState.status === 'ready' && previewState.frameUrl && el( 'div', { className: 'herd-inserter__preview-viewport' },
+					el( 'iframe', {
+						className: 'herd-inserter__preview-iframe',
+						src: previewState.frameUrl,
+						title: `${ activeMeta.title || activeName } preview`,
+						tabIndex: -1,
+					} ) ),
+				activeMode !== 'image' && previewState.name === activeName && previewState.status === 'loading' && el( 'div', { className: 'herd-inserter__preview-placeholder' },
+					el( 'span', null, 'Loading preview…' ) ),
+				activeMode !== 'image' && previewState.name === activeName && previewState.status === 'error' && el( 'div', { className: 'herd-inserter__preview-placeholder' },
+					el( 'span', null, 'Preview unavailable.' ) ),
+				activeMode !== 'image' && previewState.name === activeName && previewState.status === 'empty' && el( 'div', { className: 'herd-inserter__preview-placeholder' },
+					el( 'span', { className: 'herd-inserter__preview-glyph' }, el( BlockIcon, { icon: iconOf( activeMeta ) } ) ),
+					el( 'span', { className: 'herd-inserter__preview-note' }, 'Needs content before previewing.' ) ),
+				activeMode !== 'image' && ( previewState.name !== activeName || previewState.status === 'idle' ) && el( 'div', { className: 'herd-inserter__preview-placeholder' },
+					el( 'span', { className: 'herd-inserter__preview-glyph' }, el( BlockIcon, { icon: iconOf( activeMeta ) } ) ),
+					activeMode === 'ondemand' && postId && previewNonce && el( 'button', {
+						type: 'button',
+						className: 'herd-inserter__preview-btn',
+						onClick: () => setRequestedPreviewName( activeName ),
+					}, el( Dashicon, { icon: 'visibility' } ), el( 'span', null, 'Load live preview' ) ) ) ),
+			el( 'div', { className: 'herd-inserter__details' },
+				el( 'div', { className: 'herd-inserter__detail-head' },
+					el( 'h4', { className: 'herd-inserter__detail-title' }, activeMeta.title || titleFor( { name: activeName } ) ),
+					el( 'div', { className: 'herd-inserter__detail-badges' },
+						activeMeta.group && el( 'span', { className: 'herd-badge' }, activeMeta.group ),
+						activeMeta.multiple === false && el( 'span', { className: 'herd-badge herd-badge--muted' }, 'Single instance' ) ) ),
+				el( 'p', { className: 'herd-inserter__detail-desc' },
+					String( activeMeta.description || '' ).trim() || `ACF block (${ activeName }).` ),
+				Array.isArray( activeMeta.keywords ) && activeMeta.keywords.length > 0 && el( 'div', { className: 'herd-inserter__tags' },
+					activeMeta.keywords.slice( 0, 4 ).map( ( keyword ) => el( 'span', { key: keyword, className: 'herd-inserter__tag' }, keyword ) ) ) ),
+			el( 'div', { className: 'herd-inserter__aside-foot' },
+				el( 'button', {
+					type: 'button',
+					className: 'herd-btn herd-btn--accent herd-inserter__insert-btn',
+					disabled: ! activeCanAdd,
+					onClick: () => onInsert( activeName ),
+				}, activeCanAdd ? `Insert ${ activeMeta.title || titleFor( { name: activeName } ) }` : 'Already on this page' ) ) ) ) );
 }

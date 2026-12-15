@@ -4,10 +4,13 @@ import { availableCommands, classifyEditorShortcut, createCommandRegistry } from
 
 test( 'command registry only offers selected-block commands permitted by context', () => {
 	const commands = createCommandRegistry( {} );
-	const labels = availableCommands( commands, { canInsert: true, validationCount: 0, selected: { canDuplicate: true, canDelete: false, canMove: true, canPreview: false, canVisibility: true } } ).map( ( command ) => command.id );
-	assert.ok( labels.includes( 'duplicate' ) && labels.includes( 'move' ) && labels.includes( 'toggle-visibility' ) );
+	const labels = availableCommands( commands, { canInsert: true, canPaste: true, validationCount: 0, selected: { canDuplicate: true, canCopy: true, canDelete: false, canMove: true, canPreview: false, canVisibility: true } } ).map( ( command ) => command.id );
+	assert.ok( labels.includes( 'duplicate' ) && labels.includes( 'copy' ) && labels.includes( 'paste' ) && labels.includes( 'move' ) && labels.includes( 'toggle-visibility' ) );
 	assert.ok( labels.includes( 'toggle-outline' ) );
 	assert.ok( !labels.includes( 'delete' ) && !labels.includes( 'preview' ) );
+
+	const withoutClipboard = availableCommands( commands, { canInsert: true, canPaste: false, validationCount: 0, selected: { canCopy: false } } ).map( ( command ) => command.id );
+	assert.ok( ! withoutClipboard.includes( 'paste' ) && ! withoutClipboard.includes( 'copy' ) );
 } );
 
 test( 'editor shortcuts classify save everywhere and keep text-field undo native', () => {

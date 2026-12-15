@@ -1940,6 +1940,39 @@ function herd_editor_acf_storage_mode( $name ) {
 }
 
 /**
+ * Extract block picker preview metadata (`exampleData` and optional static
+ * `previewImage`) from a registered WP_Block_Type without inventing data.
+ *
+ * @param string             $name Block name.
+ * @param WP_Block_Type|null $type Registered block type, or null.
+ * @return array{exampleData: array<string, mixed>|null, previewImage: string}
+ */
+function herd_editor_block_preview_meta( $name, $type ) {
+	$example_data  = null;
+	$preview_image = '';
+
+	if ( $type && is_array( $type->example ) && isset( $type->example['attributes']['data'] ) && is_array( $type->example['attributes']['data'] ) ) {
+		$raw = $type->example['attributes']['data'];
+		if ( ! empty( $raw['preview_image'] ) && is_string( $raw['preview_image'] ) ) {
+			$preview_image = $raw['preview_image'];
+		}
+		unset( $raw['preview_image'] );
+		if ( ! empty( $raw ) ) {
+			$example_data = $raw;
+		}
+	}
+
+	/** Filter the static preview image URL shown for a block in the Herd block picker. */
+	$filtered_image = apply_filters( 'herd_editor_block_preview_image', $preview_image, $name, $type );
+	$preview_image  = is_string( $filtered_image ) && '' !== trim( $filtered_image ) ? esc_url_raw( $filtered_image ) : '';
+
+	return array(
+		'exampleData'  => $example_data,
+		'previewImage' => $preview_image,
+	);
+}
+
+/**
  * What the editor needs to know about every block it might meet.
  *
  * Every registered `acf/*` block (which the inserter can offer), plus any other
@@ -2002,6 +2035,7 @@ function herd_editor_block_metadata( $content, $post = null, $blocks = null ) {
 		if ( ! in_array( $group, $order, true ) ) {
 			$group = $fallback;
 		}
+		$preview_meta = herd_editor_block_preview_meta( $name, $type );
 		$result[ $name ] = array(
 			'title'            => $type ? $type->title : '',
 			'icon'             => herd_editor_block_icon( $type ),
@@ -2010,6 +2044,8 @@ function herd_editor_block_metadata( $content, $post = null, $blocks = null ) {
 			/* block.json's own search terms, already translated through the block's textdomain. */
 			'keywords'         => $type ? array_values( array_filter( array_map( 'strval', (array) $type->keywords ) ) ) : array(),
 			'description'      => $type ? (string) $type->description : '',
+			'exampleData'      => $preview_meta['exampleData'],
+			'previewImage'     => $preview_meta['previewImage'],
 			'registered'       => (bool) $type,
 			'multiple'         => ! $type || ! isset( $type->supports['multiple'] ) || false !== $type->supports['multiple'],
 			'anchor'           => (bool) $type && isset( $type->supports['anchor'] ) && false !== $type->supports['anchor'],

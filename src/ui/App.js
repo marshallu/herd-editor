@@ -32,6 +32,14 @@ import { applySaveResult, buildSaveRequest, classifySaveResult } from '../save-r
 import { decryptRecovery, deleteRecovery, downloadRecovery, encryptionKey, nativeFormValues, readRecovery, recoveryRecordId, restoreNativeFormValues, writeRecovery, encryptRecovery } from '../recovery.js';
 import { normalizeEditorialResults, validateEditorialDocument } from './editorial-validation.js';
 import { duplicationProfile } from '../duplication.js';
+import {
+	CLIPBOARD_STORAGE_KEY,
+	buildClipboardEntry,
+	clearClipboardEntry,
+	evaluateClipboardPaste,
+	readClipboardEntry,
+	writeClipboardEntry,
+} from '../clipboard.js';
 
 const el = createElement;
 const CORE_ADAPTERS = [ 'paragraph', 'heading', 'html', 'shortcode' ];
@@ -96,6 +104,9 @@ export function HerdEditorApp( { config } ) {
 	const [ commandPaletteOpen, setCommandPaletteOpen ] = useState( false );
 	const [ duplicationReview, setDuplicationReview ] = useState( null );
 	const [ confirmDialog, setConfirmDialog ] = useState( null );
+	const [ clipboardEntry, setClipboardEntry ] = useState( () => readClipboardEntry() );
+	const [ copiedId, setCopiedId ] = useState( null );
+	const copiedTimer = useRef( null );
 
 	const rowRefs = useRef( new Map() );
 	const searchRef = useRef( null );
@@ -848,6 +859,77 @@ export function HerdEditorApp( { config } ) {
 		if ( profile.policy === 'review' ) { setDuplicationReview( block ); return; }
 		duplicateBlock( block );
 	};
+	const copyBlock = ( block ) => {
+		if ( ! block || ! block.name ) return;
+		flushAcfForms();
+		const latest = controller.find( block.clientId ) || block;
+		const profile = duplicationProfile( config.duplicationProfiles, latest );
+		if ( profile.policy === 'blocked' ) {
+			setAnnouncement( profile.message || `${ nameOf( latest ) } cannot be copied.` );
+			return;
+		}
+		const entry = buildClipboardEntry( latest, {
+			title: nameOf( latest ),
+			summary: summaries.get( latest.clientId ) || '',
+			postId: config.postId,
+			profiles: config.duplicationProfiles || {},
+		} );
+		if ( ! entry ) {
+			setAnnouncement( `${ nameOf( latest ) } could not be copied.` );
+			return;
+		}
+		writeClipboardEntry( entry );
+		setClipboardEntry( entry );
+		setCopiedId( latest.clientId );
+		window.clearTimeout( copiedTimer.current );
+		copiedTimer.current = window.setTimeout( () => setCopiedId( null ), 1800 );
+		setAnnouncement( `${ entry.title } copied. You can paste it on this or any other page.` );
+	};
+	const clipboardPaste = useMemo( () => evaluateClipboardPaste( clipboardEntry, {
+		catalog: config.blockTypes,
+		counts,
+		structuralPolicy: config.structuralPolicy || {},
+		templateLock: config.templateLock,
+	} ), [ clipboardEntry, counts, generation ] );
+	const pasteAt = ( slot ) => {
+		const freshEntry = readClipboardEntry() || clipboardEntry;
+		const evaluation = evaluateClipboardPaste( freshEntry, {
+			catalog: config.blockTypes,
+			counts,
+			structuralPolicy: config.structuralPolicy || {},
+			templateLock: config.templateLock,
+		} );
+		if ( ! evaluation.ok ) {
+			setAnnouncement( evaluation.reason || 'Copied block cannot be pasted here.' );
+			return;
+		}
+		const pasted = evaluation.block;
+		const index = insertPositionForSlot( controller.blocks, slot );
+		setOpenGap( null );
+		mutate(
+			`${ nameOf( pasted ) } pasted at position ${ slot + 1 } of ${ named.length + 1 }.`,
+			() => controller.insertBlock( null, index, pasted ),
+			pasted.clientId
+		);
+		setOpenPanels( ( current ) => new Set( current ).add( pasted.clientId ) );
+	};
+	const clearClipboard = () => {
+		clearClipboardEntry();
+		setClipboardEntry( null );
+		setAnnouncement( 'Block clipboard cleared.' );
+	};
+	useEffect( () => {
+		const onStorage = ( event ) => {
+			if ( event.key === null || event.key === CLIPBOARD_STORAGE_KEY ) {
+				setClipboardEntry( readClipboardEntry() );
+			}
+		};
+		window.addEventListener( 'storage', onStorage );
+		return () => {
+			window.removeEventListener( 'storage', onStorage );
+			window.clearTimeout( copiedTimer.current );
+		};
+	}, [] );
 	const performDeleteBlock = ( block ) => {
 		const slot = topLevelSlot( controller.blocks, block.clientId );
 		const fallback = named[ slot + 1 ] || named[ slot - 1 ];
@@ -878,9 +960,11 @@ export function HerdEditorApp( { config } ) {
 	const selectedMetadata = config.blockTypes[ selectedBlock?.name ] || {};
 	const commandContext = {
 		canInsert: allowed( 'insert' ) && blockMutationPolicy( null, config.templateLock ).insert,
+		canPaste: Boolean( clipboardEntry && clipboardPaste.ok ),
 		validationCount: validationErrors.length,
 		selected: selectedBlock && {
 			canDuplicate: allowed( 'duplicate', selectedBlock ) && duplicationProfile( config.duplicationProfiles, selectedBlock ).policy !== 'blocked',
+			canCopy: Boolean( selectedBlock.name ) && duplicationProfile( config.duplicationProfiles, selectedBlock ).policy !== 'blocked',
 			canDelete: allowed( 'remove', selectedBlock ), canMove: allowed( 'move', selectedBlock ) && topLevelSlot( controller.blocks, selectedBlock.clientId ) >= 0 && named.length > 1,
 			canPreview: adapterFor( selectedBlock, selectedMetadata ).id === 'acf' && selectedMetadata.registered,
 			canVisibility: !!config.visibilityField && allowed( 'visibility', selectedBlock ),
@@ -903,6 +987,13 @@ export function HerdEditorApp( { config } ) {
 		groupOrder: config.blockGroupOrder || [],
 		favorites,
 		recent,
+		postId: config.postId,
+		previewNonce: config.previewNonce || '',
+		previewContext: config.previewContext || {},
+		clipboardEntry,
+		clipboardPaste,
+		onPasteClipboard: () => pasteAt( slot ),
+		onClearClipboard: clearClipboard,
 		onToggleFavorite: async ( name ) => {
 			const next = favorites.includes( name ) ? favorites.filter( ( item ) => item !== name ) : [ ...favorites, name ];
 			setFavorites( next );
@@ -1074,7 +1165,12 @@ export function HerdEditorApp( { config } ) {
 
 	const commands = createCommandRegistry( {
 		find: () => searchRef.current?.focus(), toggleOutline, toggleLivePreview, insert: () => setOpenGap( named.length ), expandAll: () => expandAll(), collapseAll,
-		duplicate: () => requestDuplicate( selectedBlock ), remove: () => deleteBlock( selectedBlock ), move: () => setMovingId( selectedBlock?.clientId || null ),
+		duplicate: () => requestDuplicate( selectedBlock ), copy: () => copyBlock( selectedBlock ),
+		paste: () => {
+			const currentSlot = selectedBlock ? topLevelSlot( controller.blocks, selectedBlock.clientId ) : -1;
+			pasteAt( currentSlot >= 0 ? currentSlot + 1 : named.length );
+		},
+		remove: () => deleteBlock( selectedBlock ), move: () => setMovingId( selectedBlock?.clientId || null ),
 		preview: () => openBlockPreview( selectedBlock ), toggleVisibility: () => toggleBlockVisibility( selectedBlock ),
 		nextValidation: () => { const result = validationErrors.find( ( item ) => item.blockId ); if ( result ) { setOpenPanels( ( current ) => new Set( current ).add( result.blockId ) ); focusId( result.blockId ); } },
 		history: () => document.getElementById( 'herd-tab-history' )?.click(),
@@ -1255,6 +1351,8 @@ export function HerdEditorApp( { config } ) {
 				isDragging: drag?.id === block.clientId,
 				dropEdge: drag && drag.overId === block.clientId && drag.id !== block.clientId ? ( drag.after ? 'after' : 'before' ) : null,
 				structural,
+				copyDisabled: duplicationProfile( config.duplicationProfiles, block ).policy === 'blocked',
+				justCopied: copiedId === block.clientId,
 				duplicateDisabled: ! policy.insert || ! allowed( 'duplicate', block ) || duplicationProfile( config.duplicationProfiles, block ).policy === 'blocked' || metadata.multiple === false && counts[ block.name ] > 0,
 				deleteDisabled: ! policy.remove || ! allowed( 'remove', block ),
 				tabIndex: focusedId === null ? ( index === 0 ? 0 : -1 ) : ( focusedId === block.clientId ? 0 : -1 ),
@@ -1296,6 +1394,7 @@ export function HerdEditorApp( { config } ) {
 					if ( ! source || fromSlot === -1 || slot === -1 ) return;
 					moveToSlot( source, dropSlot( fromSlot, slot, drag.after ) );
 				},
+				onCopy: () => copyBlock( block ),
 				onDuplicate: () => requestDuplicate( block ),
 				onMove: structural && policy.move && allowed( 'move', block ) && named.length > 1 ? () => setMovingId( block.clientId ) : null,
 				onPreview: adapter.id === 'acf' && metadata.registered ? ( event ) => openBlockPreview( block, event.currentTarget ) : null,
@@ -1335,14 +1434,20 @@ export function HerdEditorApp( { config } ) {
 			preferAbove: true,
 		} ) ) ),
 
-		!search && allowed( 'insert' ) && el( 'button', {
-			type: 'button',
-			className: 'herd-inserter__tail',
-			onClick: () => {
-				setOpenGap( named.length );
-				setMenuOpen( false );
-			},
-		}, '+ Add block' ) ),
+		!search && allowed( 'insert' ) && el( 'div', { className: 'herd-inserter__tail-row' },
+			el( 'button', {
+				type: 'button',
+				className: 'herd-inserter__tail',
+				onClick: () => {
+					setOpenGap( named.length );
+					setMenuOpen( false );
+				},
+			}, '+ Add block' ),
+			clipboardEntry && clipboardPaste.ok && el( 'button', {
+				type: 'button',
+				className: 'herd-inserter__tail herd-inserter__tail--paste',
+				onClick: () => pasteAt( named.length ),
+			}, `Paste ${ clipboardEntry.title || titleFor( { name: clipboardEntry.blockName }, config.blockTypes ) }` ) ) ),
 
 		outlineOpen && el( DocumentOutline, { rows: outline, activeId: activeOutlineId || focusedId, onSelect: selectOutlineRow, onClose: toggleOutline } ) ),
 		livePreviewOpen && livePreviewSlot && createPortal( el( LivePreviewPane, {

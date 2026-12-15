@@ -13,9 +13,9 @@ import { Inserter } from './Inserter.js';
 const el = createElement;
 
 /* What the panel asks for when nothing is in its way. */
-const PANEL_H = 340;
+const PANEL_H = 460;
 /* A panel shorter than this is not worth opening, so it never shrinks past it. */
-const MIN_H = 200;
+const MIN_H = 260;
 /* Breathing room kept between the panel and the edge of the viewport. */
 const MARGIN = 12;
 
