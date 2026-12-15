@@ -24,18 +24,24 @@ const el = createElement;
  * Herd keeps the resting state it already had -- a timestamp is more use than
  * the word "Saved" once the moment has passed.
  *
- * @param {string}  saveState  'autosaving', 'saving-draft', 'saving', 'saved', or 'idle'.
- * @param {boolean} dirty      Whether the document has unsaved changes.
- * @param {string}  savedLabel When it was last saved.
+ * @param {string}  saveState     'autosaving', 'saving-draft', 'saving', 'saved', or 'idle'.
+ * @param {boolean} dirty         Whether the document has unsaved changes.
+ * @param {string}  savedLabel    When it was last saved.
+ * @param {Object}  dirtyDomains  Named dirty counters (`block`, `core`, `acfMeta`, `nativeMeta`).
+ * @param {Object}  options       Optional flags (`blocksAutosaved`).
  * @return {string} The tail text.
  */
-export function saveStateLabel( saveState, dirty, savedLabel, dirtyDomains = {} ) {
+export function saveStateLabel( saveState, dirty, savedLabel, dirtyDomains = {}, { blocksAutosaved = false } = {} ) {
 	if ( saveState === 'autosaving' ) return 'Autosaving';
 	if ( saveState === 'saving-draft' ) return 'Saving draft…';
 	if ( saveState === 'saving' ) return 'Saving';
 	if ( saveState === 'saved' ) return 'Saved';
-	if ( dirtyDomains.core || dirtyDomains.acfMeta || dirtyDomains.nativeMeta ) return 'Unsaved page settings';
-	if ( dirtyDomains.block ) return 'Block changes autosaved';
+	const pageDirty = Boolean( dirtyDomains.core || dirtyDomains.acfMeta || dirtyDomains.nativeMeta );
+	const blockDirty = Boolean( dirtyDomains.block );
+	if ( pageDirty && blockDirty ) return 'Unsaved changes';
+	if ( pageDirty ) return 'Unsaved page settings';
+	if ( blockDirty ) return 'Unsaved block changes';
+	if ( blocksAutosaved ) return 'Block changes autosaved';
 	if ( dirty ) return 'unsaved changes';
 	return savedLabel === 'saved' ? 'All changes saved' : savedLabel;
 }
@@ -43,6 +49,7 @@ export function saveStateLabel( saveState, dirty, savedLabel, dirtyDomains = {} 
 export function BarTools( {
 	dirty,
 	dirtyDomains,
+	blocksAutosaved = false,
 	saveState = 'idle',
 	savedLabel,
 	statusLabel,
@@ -70,13 +77,13 @@ export function BarTools( {
 		el( 'span', { className: `herd-bar__savestate${ dirty ? ' is-dirty' : '' }${ saveState !== 'idle' ? ` is-${ saveState }` : '' }` },
 			el( 'span', { className: `herd-bar__dot${ isPublished ? '' : ' is-draft' }`, 'aria-hidden': true } ),
 			el( 'strong', { className: 'herd-bar__state' }, statusLabel ),
-			el( 'span', { className: 'herd-bar__saved', role: 'status' }, ` · ${ saveStateLabel( saveState, dirty, savedLabel, dirtyDomains ) }` ) ),
+			el( 'span', { className: 'herd-bar__saved', role: 'status' }, ` · ${ saveStateLabel( saveState, dirty, savedLabel, dirtyDomains, { blocksAutosaved } ) }` ) ),
 
 		el( 'span', { className: 'herd-bar__divider', 'aria-hidden': true } ),
 
 		el( 'span', { className: 'herd-bar__history', role: 'group', 'aria-label': 'History' },
-			el( IconButton, { icon: 'undo', label: 'Undo', className: 'herd-iconbtn herd-iconbtn--start', disabled: ! canUndo, onClick: onUndo } ),
-			el( IconButton, { icon: 'redo', label: 'Redo', className: 'herd-iconbtn herd-iconbtn--end', disabled: ! canRedo, onClick: onRedo } ) ),
+			el( IconButton, { icon: 'undo', label: 'Undo', title: 'Undo (Ctrl/Cmd+Z)', className: 'herd-iconbtn herd-iconbtn--start', disabled: ! canUndo, onClick: onUndo } ),
+			el( IconButton, { icon: 'redo', label: 'Redo', title: 'Redo (Ctrl/Cmd+Shift+Z)', className: 'herd-iconbtn herd-iconbtn--end', disabled: ! canRedo, onClick: onRedo } ) ),
 
 		el( ViewMenu, { viewUrl, singular, isOpen: menuOpen, onOpen: onMenuOpen, onClose: onMenuClose } ) );
 }

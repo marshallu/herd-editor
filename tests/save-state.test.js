@@ -28,3 +28,11 @@ test( 'at rest the timestamp is more use than the word Saved', () => {
 	assert.equal( saveStateLabel( 'idle', false, '2 minutes ago' ), '2 minutes ago' );
 	assert.equal( saveStateLabel( 'idle', true, '2 minutes ago' ), 'unsaved changes' );
 } );
+
+test( 'unsaved block edits are never mislabelled as autosaved before an autosave runs', () => {
+	assert.equal( saveStateLabel( 'idle', true, '2 minutes ago', { block: 1 } ), 'Unsaved block changes' );
+	assert.equal( saveStateLabel( 'idle', true, '2 minutes ago', { block: 1 }, { blocksAutosaved: true } ), 'Unsaved block changes' );
+	assert.equal( saveStateLabel( 'idle', false, '2 minutes ago', { block: 0 }, { blocksAutosaved: true } ), 'Block changes autosaved' );
+	assert.equal( saveStateLabel( 'idle', true, '2 minutes ago', { block: 1, acfMeta: 1 } ), 'Unsaved changes' );
+	assert.equal( saveStateLabel( 'idle', true, '2 minutes ago', { block: 0, acfMeta: 1 }, { blocksAutosaved: true } ), 'Unsaved page settings' );
+} );

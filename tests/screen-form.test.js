@@ -61,3 +61,7 @@ test( 'the screen puts a default Save ahead of the lifted publish button', () =>
 	assert.ok( fallback < bar, 'Publish is lifted into #herd-bar-native, so the default Save has to come first' );
 	assert.match( form.slice( fallback - 120, fallback ), /type="submit" name="save"/ );
 } );
+
+test( 'the governance caveat renders only when structural restrictions are active', () => {
+	assert.match( screen, /current_user_can\(\s*'manage_options'\s*\)\s*&&\s*herd_editor_has_structural_restrictions\(\s*\$post\s*\)/ );
+} );

@@ -50,6 +50,46 @@ function herd_editor_has_acf_pro() {
 }
 
 /**
+ * Recursively collect JSON-safe field labels and choice labels from an ACF field tree.
+ *
+ * Walks top-level fields as well as repeater/group `sub_fields` and flexible-content
+ * `layouts[*]['sub_fields']` so both search and revision diffs resolve nested fields.
+ *
+ * @param array<int|string, mixed>                                            $fields ACF field definitions.
+ * @param array<string, array{label: string, choices: array<string, string>}> $map    Accumulator keyed by field key.
+ * @return void
+ */
+function herd_editor_collect_search_fields( $fields, &$map ) {
+	foreach ( (array) $fields as $field ) {
+		if ( ! is_array( $field ) ) {
+			continue;
+		}
+		if ( ! empty( $field['key'] ) ) {
+			$choices = array();
+			foreach ( (array) ( $field['choices'] ?? array() ) as $value => $label ) {
+				if ( is_scalar( $value ) && is_scalar( $label ) ) {
+					$choices[ (string) $value ] = wp_strip_all_tags( (string) $label );
+				}
+			}
+			$map[ (string) $field['key'] ] = array(
+				'label'   => wp_strip_all_tags( (string) ( $field['label'] ?? '' ) ),
+				'choices' => $choices,
+			);
+		}
+		if ( ! empty( $field['sub_fields'] ) && is_array( $field['sub_fields'] ) ) {
+			herd_editor_collect_search_fields( $field['sub_fields'], $map );
+		}
+		if ( ! empty( $field['layouts'] ) && is_array( $field['layouts'] ) ) {
+			foreach ( $field['layouts'] as $layout ) {
+				if ( is_array( $layout ) && ! empty( $layout['sub_fields'] ) && is_array( $layout['sub_fields'] ) ) {
+					herd_editor_collect_search_fields( $layout['sub_fields'], $map );
+				}
+			}
+		}
+	}
+}
+
+/**
  * A JSON-safe schema map limited to the ACF blocks in this document.
  *
  * @param string     $content Post content.
@@ -72,21 +112,7 @@ function herd_editor_search_fields( $content, $blocks = null ) {
 		}
 		$seen_names[ $block_name ] = true;
 		$fields                    = (array) acf_get_block_fields( array( 'name' => $block_name ) );
-		foreach ( $fields as $field ) {
-			if ( empty( $field['key'] ) ) {
-				continue;
-			}
-			$choices = array();
-			foreach ( (array) ( $field['choices'] ?? array() ) as $value => $label ) {
-				if ( is_scalar( $value ) && is_scalar( $label ) ) {
-					$choices[ (string) $value ] = wp_strip_all_tags( (string) $label );
-				}
-			}
-			$map[ (string) $field['key'] ] = array(
-				'label'   => wp_strip_all_tags( (string) ( $field['label'] ?? '' ) ),
-				'choices' => $choices,
-			);
-		}
+		herd_editor_collect_search_fields( $fields, $map );
 	}
 	return $map;
 }
@@ -247,6 +273,33 @@ function herd_editor_structural_policy( $post ) {
 	}
 	$policy['blocks'] = is_array( isset( $policy['blocks'] ) ? $policy['blocks'] : null ) ? $policy['blocks'] : array();
 	return $policy;
+}
+
+/**
+ * Whether any Herd structural restriction is configured on this site or post.
+ *
+ * Used to avoid showing administrators a governance caveat when no structural
+ * policy filter or restriction is active.
+ *
+ * @param WP_Post $post Post being edited.
+ * @return bool
+ */
+function herd_editor_has_structural_restrictions( $post ) {
+	if ( has_filter( 'herd_editor_structural_policy' ) ) {
+		return true;
+	}
+	$policy = herd_editor_structural_policy( $post );
+	foreach ( array( 'insert', 'remove', 'duplicate', 'move', 'anchor', 'visibility' ) as $action ) {
+		if ( empty( $policy[ $action ] ) ) {
+			return true;
+		}
+	}
+	foreach ( $policy['blocks'] as $rules ) {
+		if ( is_array( $rules ) && in_array( false, $rules, true ) ) {
+			return true;
+		}
+	}
+	return false;
 }
 
 /**
@@ -1257,18 +1310,87 @@ function herd_editor_ajax_create_preview() {
 	$data = isset( $_POST['data'] ) ? json_decode( wp_unslash( $_POST['data'] ), true ) : array();
 	if ( ! is_array( $data ) ) { wp_send_json_error( array( 'message' => __( 'The preview data was invalid.', 'herd-editor' ) ), 400 );
 	}
+	// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- decoded JSON becomes ACF block context, never HTML.
+	$context = isset( $_POST['context'] ) ? json_decode( wp_unslash( $_POST['context'] ), true ) : array();
+	if ( ! is_array( $context ) ) {
+		$context = array();
+	}
 	$token = wp_generate_password( 32, false, false );
-	set_transient( 'herd_preview_' . $token, array( 'post' => $post_id, 'user' => get_current_user_id(), 'name' => $name, 'data' => $data ), 10 * MINUTE_IN_SECONDS );
+	set_transient( 'herd_preview_' . $token, array( 'post' => $post_id, 'user' => get_current_user_id(), 'name' => $name, 'data' => $data, 'context' => $context ), 10 * MINUTE_IN_SECONDS );
+	/*
+	 * Route the iframe through WordPress's own front-end preview URL whenever
+	 * the post type is viewable. That runs with `is_admin() === false`, resolves
+	 * the singular main query (so Timber/post-driven blocks see real context),
+	 * and loads theme CSS and scripts (such as Alpine) cleanly. Non-viewable
+	 * post types fall back to the admin-ajax frame handler.
+	 */
+	$preview_base = get_preview_post_link( $post );
+	$frame_url    = $preview_base
+		? add_query_arg( 'herd_block_preview', $token, $preview_base )
+		: add_query_arg( array( 'action' => 'herd_editor_preview_frame', 'token' => $token ), admin_url( 'admin-ajax.php' ) );
 	wp_send_json_success( array(
-		'token' => $token,
-		'frameUrl' => add_query_arg( array( 'action' => 'herd_editor_preview_frame', 'token' => $token ), admin_url( 'admin-ajax.php' ) ),
+		'token'       => $token,
+		'frameUrl'    => $frame_url,
 		'description' => wp_strip_all_tags( (string) $type->description ),
-		'empty' => empty( $data ),
+		'empty'       => empty( $data ),
 	) );
 }
 add_action( 'wp_ajax_herd_editor_create_preview', 'herd_editor_ajax_create_preview' );
 
-/** Same-origin frame target; token ownership is checked again when it renders. */
+/**
+ * Render one unsaved ACF block inside a real front-end request for the preview iframe.
+ *
+ * Rendering the block before `wp_head()` lets per-block callbacks enqueue their
+ * own scripts and stylesheets in time to print, and running on `template_redirect`
+ * keeps `is_admin()` false so theme asset guards behave identically to live views.
+ *
+ * @return void
+ */
+function herd_editor_render_preview_frame() {
+	// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- capability proof is the user-bound single-use transient token verified below.
+	if ( is_admin() || empty( $_GET['herd_block_preview'] ) ) {
+		return;
+	}
+	// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- verified against user-bound transient below.
+	$token   = sanitize_text_field( wp_unslash( $_GET['herd_block_preview'] ) );
+	$preview = $token ? get_transient( 'herd_preview_' . $token ) : false;
+	if ( ! is_user_logged_in() || ! is_array( $preview ) || (int) $preview['user'] !== get_current_user_id() || ! current_user_can( 'edit_post', (int) $preview['post'] ) ) {
+		wp_die( esc_html__( 'This preview has expired.', 'herd-editor' ), 403 );
+	}
+	/* Refresh TTL so viewport switches or reloads inside an open modal stay live. */
+	set_transient( 'herd_preview_' . $token, $preview, 10 * MINUTE_IN_SECONDS );
+	// phpcs:ignore WordPressVIPMinimum.UserExperience.AdminBarRemoval.RemovalDetected -- isolated block preview iframe only.
+	show_admin_bar( false );
+	nocache_headers();
+	send_frame_options_header();
+	header( 'Content-Type: text/html; charset=' . get_option( 'blog_charset' ) );
+
+	$post_id    = (int) $preview['post'];
+	$attributes = array(
+		'name' => (string) $preview['name'],
+		'data' => is_array( $preview['data'] ) ? $preview['data'] : array(),
+	);
+	$context    = isset( $preview['context'] ) && is_array( $preview['context'] ) ? $preview['context'] : array();
+	if ( function_exists( 'acf_rendered_block' ) ) {
+		$herd_rendered = (string) acf_rendered_block( $attributes, '', false, $post_id, null, $context );
+	} else {
+		$block         = array( 'blockName' => $attributes['name'], 'attrs' => $attributes, 'innerBlocks' => array(), 'innerHTML' => '', 'innerContent' => array() );
+		$herd_rendered = do_blocks( serialize_block( $block ) );
+	}
+
+	echo '<!doctype html><html ' . get_language_attributes() . '><head><meta charset="' . esc_attr( (string) get_option( 'blog_charset' ) ) . '">'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- core-built attribute string.
+	echo '<meta name="viewport" content="width=device-width, initial-scale=1"><base target="_blank">';
+	wp_head();
+	echo '<style>html,body{margin:0!important;padding:0;width:100%;overflow-x:hidden}body>*{box-sizing:border-box;max-width:100%}img,svg,video,iframe{max-width:100%;height:auto}</style>';
+	echo '</head><body class="' . esc_attr( implode( ' ', get_body_class( 'herd-bp-frame' ) ) ) . '">';
+	echo $herd_rendered; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- normal registered block renderer output.
+	wp_footer();
+	echo '</body></html>';
+	exit;
+}
+add_action( 'template_redirect', 'herd_editor_render_preview_frame', 1 );
+
+/** Fallback frame target for post types without a front-end preview URL. */
 function herd_editor_ajax_preview_frame() {
 	$token = isset( $_GET['token'] ) ? sanitize_text_field( wp_unslash( $_GET['token'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
 	$preview = $token ? get_transient( 'herd_preview_' . $token ) : false;
@@ -1276,6 +1398,7 @@ function herd_editor_ajax_preview_frame() {
 	}
 	$block = array( 'blockName' => $preview['name'], 'attrs' => array( 'name' => $preview['name'], 'data' => $preview['data'] ), 'innerBlocks' => array(), 'innerHTML' => '', 'innerContent' => array() );
 	nocache_headers();
+	send_frame_options_header();
 	header( 'Content-Type: text/html; charset=' . get_option( 'blog_charset' ) );
 
 	/*
@@ -1389,16 +1512,24 @@ function herd_editor_revision_matches( $left, $right ) {
 	return array( $pairs, $used_left, $used_right );
 }
 
-/** Values safe to put in a read-only revision response. */
-function herd_editor_revision_value( $value ) {
+/** Values safe to put in a read-only revision response, resolving choice labels when known. */
+function herd_editor_revision_value( $value, $choices = array() ) {
 	if ( is_bool( $value ) ) {
 		return $value ? __( 'On', 'herd-editor' ) : __( 'Off', 'herd-editor' );
 	}
 	if ( is_scalar( $value ) ) {
-		return wp_strip_all_tags( (string) $value );
+		$string = (string) $value;
+		if ( '' !== $string && isset( $choices[ $string ] ) ) {
+			return wp_strip_all_tags( (string) $choices[ $string ] );
+		}
+		return wp_strip_all_tags( $string );
 	}
 	if ( is_array( $value ) ) {
-		return implode( ', ', array_map( 'herd_editor_revision_value', array_slice( $value, 0, 8 ) ) );
+		$parts = array();
+		foreach ( array_slice( $value, 0, 8 ) as $item ) {
+			$parts[] = herd_editor_revision_value( $item, $choices );
+		}
+		return implode( ', ', $parts );
 	}
 	return '';
 }
@@ -1406,16 +1537,33 @@ function herd_editor_revision_value( $value ) {
 /** Resolve changed ACF values to safe, author-facing field labels. */
 function herd_editor_revision_field_changes( $before, $after, $field_map ) {
 	$changes = array();
-	$keys = array_unique( array_merge( array_keys( (array) $before ), array_keys( (array) $after ) ) );
+	$before  = (array) $before;
+	$after   = (array) $after;
+	$keys    = array_unique( array_merge( array_keys( $before ), array_keys( $after ) ) );
 	foreach ( $keys as $key ) {
-		if ( 0 === strpos( (string) $key, '_' ) || ( $before[ $key ] ?? null ) === ( $after[ $key ] ?? null ) ) {
+		$key = (string) $key;
+		if ( 0 === strpos( $key, '_' ) || ( $before[ $key ] ?? null ) === ( $after[ $key ] ?? null ) ) {
 			continue;
 		}
-		$label = isset( $field_map[ $key ]['label'] ) ? $field_map[ $key ]['label'] : (string) $key;
+		/* ACF stores the field key beside each value under `_{name}`; `$field_map` is keyed by field key. */
+		$companion = '';
+		if ( isset( $after[ '_' . $key ] ) && is_string( $after[ '_' . $key ] ) ) {
+			$companion = $after[ '_' . $key ];
+		} elseif ( isset( $before[ '_' . $key ] ) && is_string( $before[ '_' . $key ] ) ) {
+			$companion = $before[ '_' . $key ];
+		}
+		$meta    = ( '' !== $companion && isset( $field_map[ $companion ] ) )
+			? $field_map[ $companion ]
+			: ( isset( $field_map[ $key ] ) ? $field_map[ $key ] : array() );
+		$label   = ! empty( $meta['label'] ) ? (string) $meta['label'] : $key;
+		$choices = isset( $meta['choices'] ) && is_array( $meta['choices'] ) ? $meta['choices'] : array();
+		if ( ! empty( $meta['label'] ) && preg_match( '/_(\d+)_[^_]/', $key, $row_match ) ) {
+			$label = sprintf( '%s (#%d)', $label, (int) $row_match[1] + 1 );
+		}
 		$changes[] = array(
-			'label' => wp_strip_all_tags( (string) $label ),
-			'before' => herd_editor_revision_value( $before[ $key ] ?? '' ),
-			'after' => herd_editor_revision_value( $after[ $key ] ?? '' ),
+			'label'  => wp_strip_all_tags( $label ),
+			'before' => herd_editor_revision_value( $before[ $key ] ?? '', $choices ),
+			'after'  => herd_editor_revision_value( $after[ $key ] ?? '', $choices ),
 		);
 	}
 	return $changes;

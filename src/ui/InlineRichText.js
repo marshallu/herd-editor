@@ -6,7 +6,7 @@
  * tree on every page load.
  */
 
-import { createElement, useEffect, useRef } from '@wordpress/element';
+import { createElement, useEffect, useRef, useState } from '@wordpress/element';
 
 const el = createElement;
 
@@ -15,6 +15,14 @@ export function normalizeRichTextHtml( html ) {
 	const value = String( html ?? '' );
 	if ( /^(?:<br\s*\/?>|\s|&nbsp;)*$/i.test( value ) ) return '';
 	return value;
+}
+
+/** Reject unsafe link schemes while preserving relative, fragment, mailto, tel, and http(s) URLs. */
+export function sanitizeLinkUrl( value ) {
+	const trimmed = String( value ?? '' ).trim();
+	if ( ! trimmed ) return '';
+	if ( /^(?:javascript|vbscript|data):/i.test( trimmed ) ) return '';
+	return trimmed;
 }
 
 /**
@@ -39,8 +47,21 @@ export function normalizeInlineHtml( html, doc = document ) {
 	return template.innerHTML;
 }
 
+function closestAnchor( selection, root ) {
+	const anchor = selection?.anchorNode;
+	if ( ! anchor || ! root ) return null;
+	const element = anchor.nodeType === 1 ? anchor : anchor.parentElement;
+	const found = element?.closest?.( 'a' ) || null;
+	return found && root.contains( found ) ? found : null;
+}
+
 export function InlineRichText( { value = '', onChange, placeholder = '', 'aria-label': ariaLabel = '', singleLine = false, className = 'herd-richtext' } ) {
 	const editorRef = useRef( null );
+	const linkInputRef = useRef( null );
+	const savedRangeRef = useRef( null );
+	const editingAnchorRef = useRef( null );
+	const [ linkOpen, setLinkOpen ] = useState( false );
+	const [ linkUrl, setLinkUrl ] = useState( '' );
 	/* null until the first value is written into the DOM. */
 	const lastEmitted = useRef( null );
 
@@ -57,6 +78,13 @@ export function InlineRichText( { value = '', onChange, placeholder = '', 'aria-
 		}
 		lastEmitted.current = next;
 	}, [ value ] );
+
+	useEffect( () => {
+		if ( linkOpen ) {
+			linkInputRef.current?.focus();
+			linkInputRef.current?.select();
+		}
+	}, [ linkOpen ] );
 
 	const emit = () => {
 		const node = editorRef.current;
@@ -78,12 +106,59 @@ export function InlineRichText( { value = '', onChange, placeholder = '', 'aria-
 		emit();
 	};
 
-	const toggleLink = () => {
-		const url = window.prompt?.( 'Enter link URL (https://…):', 'https://' );
-		if ( ! url ) return;
-		const trimmed = url.trim();
-		if ( ! trimmed || /^\s*javascript:/i.test( trimmed ) ) return;
-		runCommand( 'createLink', trimmed );
+	const restoreSelection = () => {
+		const node = editorRef.current;
+		if ( ! node ) return;
+		node.focus();
+		const range = savedRangeRef.current;
+		const selection = window.getSelection?.();
+		if ( range && selection ) {
+			selection.removeAllRanges();
+			selection.addRange( range );
+		}
+	};
+
+	const openLinkBar = () => {
+		const node = editorRef.current;
+		const selection = window.getSelection?.();
+		if ( selection && selection.rangeCount > 0 && node?.contains( selection.anchorNode ) ) {
+			savedRangeRef.current = selection.getRangeAt( 0 ).cloneRange();
+		} else {
+			savedRangeRef.current = null;
+		}
+		const existing = closestAnchor( selection, node );
+		editingAnchorRef.current = existing;
+		setLinkUrl( existing?.getAttribute( 'href' ) || 'https://' );
+		setLinkOpen( true );
+	};
+
+	const closeLinkBar = () => {
+		setLinkOpen( false );
+		restoreSelection();
+		savedRangeRef.current = null;
+		editingAnchorRef.current = null;
+	};
+
+	const applyLink = () => {
+		const safe = sanitizeLinkUrl( linkUrl );
+		const existing = editingAnchorRef.current;
+		setLinkOpen( false );
+		if ( ! safe ) {
+			restoreSelection();
+			savedRangeRef.current = null;
+			editingAnchorRef.current = null;
+			return;
+		}
+		if ( existing && editorRef.current?.contains( existing ) ) {
+			existing.setAttribute( 'href', safe );
+			restoreSelection();
+			emit();
+		} else {
+			restoreSelection();
+			runCommand( 'createLink', safe );
+		}
+		savedRangeRef.current = null;
+		editingAnchorRef.current = null;
 	};
 
 	const onKeyDown = ( event ) => {
@@ -105,7 +180,7 @@ export function InlineRichText( { value = '', onChange, placeholder = '', 'aria-
 				runCommand( 'italic' );
 			} else if ( key === 'k' ) {
 				event.preventDefault();
-				toggleLink();
+				openLinkBar();
 			}
 		}
 	};
@@ -138,8 +213,29 @@ export function InlineRichText( { value = '', onChange, placeholder = '', 'aria-
 		el( 'div', { className: 'herd-richtext__toolbar', role: 'toolbar', 'aria-label': 'Formatting' },
 			el( 'button', { type: 'button', className: 'herd-richtext__tool', onMouseDown: preventFocusLoss, onClick: () => runCommand( 'bold' ), title: 'Bold (Ctrl/Cmd+B)' }, el( 'strong', null, 'B' ) ),
 			el( 'button', { type: 'button', className: 'herd-richtext__tool', onMouseDown: preventFocusLoss, onClick: () => runCommand( 'italic' ), title: 'Italic (Ctrl/Cmd+I)' }, el( 'em', null, 'I' ) ),
-			el( 'button', { type: 'button', className: 'herd-richtext__tool', onMouseDown: preventFocusLoss, onClick: toggleLink, title: 'Link (Ctrl/Cmd+K)' }, 'Link' ),
+			el( 'button', { type: 'button', className: `herd-richtext__tool${ linkOpen ? ' is-on' : '' }`, 'aria-expanded': linkOpen, onMouseDown: preventFocusLoss, onClick: () => ( linkOpen ? closeLinkBar() : openLinkBar() ), title: 'Link (Ctrl/Cmd+K)' }, 'Link' ),
 			el( 'button', { type: 'button', className: 'herd-richtext__tool', onMouseDown: preventFocusLoss, onClick: () => runCommand( 'unlink' ), title: 'Remove link' }, 'Unlink' ) ),
+		linkOpen && el( 'div', { className: 'herd-richtext__linkbar', role: 'region', 'aria-label': 'Insert link' },
+			el( 'input', {
+				ref: linkInputRef,
+				type: 'url',
+				className: 'herd-richtext__linkinput',
+				value: linkUrl,
+				placeholder: 'https://example.com',
+				'aria-label': 'Link URL',
+				onChange: ( event ) => setLinkUrl( event.target.value ),
+				onKeyDown: ( event ) => {
+					if ( event.key === 'Enter' ) {
+						event.preventDefault();
+						applyLink();
+					} else if ( event.key === 'Escape' ) {
+						event.preventDefault();
+						closeLinkBar();
+					}
+				},
+			} ),
+			el( 'button', { type: 'button', className: 'button button-primary', onClick: applyLink }, 'Apply' ),
+			el( 'button', { type: 'button', className: 'button', onClick: closeLinkBar }, 'Cancel' ) ),
 		el( 'div', {
 			ref: editorRef,
 			className,

@@ -19,7 +19,9 @@ import { MoveDialog } from './MoveDialog.js';
 import { PreviewDrawer } from './PreviewDrawer.js';
 import { CommandPalette } from './CommandPalette.js';
 import { DuplicationDialog } from './DuplicationDialog.js';
-import { createCommandRegistry } from './commands.js';
+import { ConfirmDialog } from './ConfirmDialog.js';
+import { classifyEditorShortcut, createCommandRegistry } from './commands.js';
+import { contextForBlock } from '../acf/helpers.js';
 import { Notice } from './primitives.js';
 import { FormLifecycle } from './form-lifecycle.js';
 import { anyDirty, clearMatchingDomains, dirtyDomainFor, emptyDirtyDomains, markDomain } from './dirty-domains.js';
@@ -73,16 +75,22 @@ export function HerdEditorApp( { config } ) {
 	const [ recovery, setRecovery ] = useState( { payload: null, key: null } );
 	const [ recoveryDismissed, setRecoveryDismissed ] = useState( false );
 	const [ saveState, setSaveState ] = useState( 'idle' );
+	const [ blocksAutosaved, setBlocksAutosaved ] = useState( false );
 	const [ lockFailure, setLockFailure ] = useState( null );
 	/* Only the failures that had nowhere to go. Validation renders against the
 	 * fields it belongs to and a lost lock has its own banner; either one here
 	 * would be the same failure said twice. */
 	const [ saveError, setSaveError ] = useState( null );
 	const [ search, setSearch ] = useState( '' );
+	const [ outlineOpen, setOutlineOpen ] = useState( () => {
+		try { return window.localStorage.getItem( 'herd-editor-outline-open' ) === '1'; } catch { return false; }
+	} );
+	const [ activeOutlineId, setActiveOutlineId ] = useState( null );
 	const [ movingId, setMovingId ] = useState( null );
 	const [ preview, setPreview ] = useState( null );
 	const [ commandPaletteOpen, setCommandPaletteOpen ] = useState( false );
 	const [ duplicationReview, setDuplicationReview ] = useState( null );
+	const [ confirmDialog, setConfirmDialog ] = useState( null );
 
 	const rowRefs = useRef( new Map() );
 	const searchRef = useRef( null );
@@ -109,7 +117,6 @@ export function HerdEditorApp( { config } ) {
 	};
 	const destinations = useMemo( () => movingId ? moveDestinations( controller.blocks, movingId, describeBlock ) : [], [ generation, movingId ] );
 	const rows = useMemo( () => search ? searchRows( controller.blocks, search, config.blockTypes, { acfFields: config.acfFields, validationErrors, duplicateIds } ) : normalRows, [ generation, normalRows, search, validationErrors, duplicateIds ] );
-	const outline = useMemo( () => outlineRows( controller.blocks, config.blockTypes ), [ generation ] );
 	const dirtyDomainsRef = useRef( dirtyDomains );
 	dirtyDomainsRef.current = dirtyDomains;
 	const dirty = controller.dirty || anyDirty( dirtyDomains );
@@ -120,6 +127,7 @@ export function HerdEditorApp( { config } ) {
 	const named = useMemo( () => topLevelPositions( controller.blocks ), [ generation ] );
 	const slotMap = useMemo( () => new Map( named.map( ( item, index ) => [ item.clientId, index ] ) ), [ named ] );
 	const errorBlockIds = useMemo( () => new Set( validationErrors.filter( ( result ) => result.severity === 'error' && result.blockId ).map( ( result ) => result.blockId ) ), [ validationErrors ] );
+	const outline = useMemo( () => outlineOpen ? outlineRows( controller.blocks, config.blockTypes, [], [], { errorBlockIds, duplicateIds } ) : [], [ outlineOpen, generation, errorBlockIds, duplicateIds ] );
 	const summaries = useMemo( () => {
 		const map = new Map();
 		const walk = ( list ) => {
@@ -160,6 +168,28 @@ export function HerdEditorApp( { config } ) {
 		window.addEventListener( 'keydown', onKeyDown );
 		return () => window.removeEventListener( 'keydown', onKeyDown );
 	}, [] );
+
+	useEffect( () => {
+		if ( ! outlineOpen || typeof window.IntersectionObserver !== 'function' ) return undefined;
+		const visible = new Map();
+		const observer = new window.IntersectionObserver( ( entries ) => {
+			entries.forEach( ( entry ) => {
+				const id = entry.target.dataset.herdRowId;
+				if ( ! id ) return;
+				if ( entry.isIntersecting ) visible.set( id, entry.boundingClientRect.top );
+				else visible.delete( id );
+			} );
+			if ( visible.size ) {
+				const topmost = [ ...visible.entries() ].sort( ( a, b ) => a[ 1 ] - b[ 1 ] )[ 0 ][ 0 ];
+				setActiveOutlineId( topmost );
+			}
+		}, { rootMargin: '-72px 0px -60% 0px', threshold: 0 } );
+		rowRefs.current.forEach( ( node, id ) => {
+			node.dataset.herdRowId = id;
+			observer.observe( node );
+		} );
+		return () => observer.disconnect();
+	}, [ outlineOpen, generation, rows ] );
 
 	useEffect( () => {
 		if ( !movingId ) return undefined;
@@ -344,6 +374,7 @@ export function HerdEditorApp( { config } ) {
 			}
 			if ( sent !== null ) {
 				controller.cleanSource = sent;
+				setBlocksAutosaved( true );
 				refresh();
 			}
 			setSaveState( 'saved' );
@@ -489,6 +520,7 @@ export function HerdEditorApp( { config } ) {
 
 			setValidationErrors( [] );
 			setValidationBlocked( false );
+			setBlocksAutosaved( false );
 			controller.cleanSource = snapshot;
 			setDirtyDomains( ( current ) => clearMatchingDomains( current, domainSnapshot ) );
 			applySaveResult( result );
@@ -625,7 +657,19 @@ export function HerdEditorApp( { config } ) {
 	const focusId = ( id ) => requestAnimationFrame( () => rowRefs.current.get( id )?.focus() );
 	const selectOutlineRow = ( row ) => {
 		setExpandedChildren( ( current ) => new Set( [ ...current, ...row.ancestors ] ) );
-		requestAnimationFrame( () => focusId( row.clientId ) );
+		setActiveOutlineId( row.clientId );
+		requestAnimationFrame( () => {
+			const node = rowRefs.current.get( row.clientId );
+			node?.scrollIntoView?.( { block: 'nearest' } );
+			node?.focus?.();
+		} );
+	};
+	const toggleOutline = () => {
+		setOutlineOpen( ( current ) => {
+			const next = ! current;
+			try { window.localStorage.setItem( 'herd-editor-outline-open', next ? '1' : '0' ); } catch {}
+			return next;
+		} );
 	};
 	const focusAt = ( index ) => focusId( rows[ Math.max( 0, Math.min( index, rows.length - 1 ) ) ]?.block.clientId );
 	// Inserting, duplicating and deleting rearrange the list without touching any
@@ -712,10 +756,44 @@ export function HerdEditorApp( { config } ) {
 			return next;
 		} );
 	};
+	const previewableBlocks = useMemo( () => {
+		const list = [];
+		const walk = ( blocks, ancestors = [] ) => {
+			for ( const item of blocks || [] ) {
+				const metadata = config.blockTypes[ item.name ] || {};
+				if ( adapterFor( item, metadata ).id === 'acf' && metadata.registered ) {
+					list.push( { block: item, ancestors } );
+				}
+				if ( item.innerBlocks?.length ) walk( item.innerBlocks, [ ...ancestors, item ] );
+			}
+		};
+		walk( controller.blocks );
+		return list;
+	}, [ generation ] );
 	const openBlockPreview = ( block, origin = document.activeElement ) => {
 		const metadata = config.blockTypes[ block?.name ] || {};
 		if ( !block || adapterFor( block, metadata ).id !== 'acf' || !metadata.registered ) return;
-		setPreview( { block, postId: config.postId, title: nameOf( block ), key: `${ block.name }-${ JSON.stringify( block.attributes?.data || {} ) }`, context: config.previewContext || {}, origin } );
+		const index = previewableBlocks.findIndex( ( entry ) => entry.block.clientId === block.clientId );
+		const ancestors = index >= 0 ? previewableBlocks[ index ].ancestors : [];
+		const blockContext = contextForBlock( ancestors, config.blockTypes, config.postId, config.postType );
+		setPreview( {
+			block,
+			postId: config.postId,
+			title: nameOf( block ),
+			key: `${ block.name }-${ JSON.stringify( block.attributes?.data || {} ) }`,
+			context: config.previewContext || {},
+			blockContext,
+			index: index >= 0 ? index : 0,
+			total: Math.max( 1, previewableBlocks.length ),
+			origin,
+		} );
+	};
+	const stepPreview = ( delta ) => {
+		if ( ! preview || ! previewableBlocks.length ) return;
+		const nextIndex = preview.index + delta;
+		if ( nextIndex < 0 || nextIndex >= previewableBlocks.length ) return;
+		const target = previewableBlocks[ nextIndex ];
+		openBlockPreview( target.block, preview.origin );
 	};
 	const duplicateBlock = ( block, clear = null ) => {
 		if ( !block || !allowed( 'duplicate', block ) ) return;
@@ -732,11 +810,25 @@ export function HerdEditorApp( { config } ) {
 		if ( profile.policy === 'review' ) { setDuplicationReview( block ); return; }
 		duplicateBlock( block );
 	};
-	const deleteBlock = ( block ) => {
-		if ( !block || !allowed( 'remove', block ) || !window.confirm( `Delete ${ nameOf( block ) }? You can undo this action.` ) ) return;
-		const slot = topLevelSlot( controller.blocks, block.clientId ); const fallback = named[ slot + 1 ] || named[ slot - 1 ];
+	const performDeleteBlock = ( block ) => {
+		const slot = topLevelSlot( controller.blocks, block.clientId );
+		const fallback = named[ slot + 1 ] || named[ slot - 1 ];
 		setOpenPanels( ( current ) => { const next = new Set( current ); next.delete( block.clientId ); return next; } );
 		mutate( `${ nameOf( block ) } deleted.`, () => controller.removeBlock( block.clientId ), fallback?.clientId );
+	};
+	const deleteBlock = ( block, origin = document.activeElement ) => {
+		if ( !block || !allowed( 'remove', block ) ) return;
+		setConfirmDialog( {
+			title: `Delete ${ nameOf( block ) }?`,
+			message: 'This block will be removed from the document. You can undo this action.',
+			confirmLabel: 'Delete block',
+			destructive: true,
+			origin,
+			onConfirm: () => {
+				setConfirmDialog( null );
+				performDeleteBlock( block );
+			},
+		} );
 	};
 	const toggleBlockVisibility = ( block ) => {
 		const field = config.visibilityField;
@@ -830,15 +922,31 @@ export function HerdEditorApp( { config } ) {
 		if ( moveToSlot( block, slot + ( event.key === 'ArrowUp' ? -1 : 1 ) ) ) focusId( id );
 	};
 
-	const expandAll = () => {
-		const all = collectBlocks( controller.blocks );
-		const acfCount = all.filter( ( block ) => adapterFor( block, config.blockTypes[ block.name ] || {} ).id === 'acf' ).length;
-		const cap = Number( config.expandWarnAt ) || 8;
-		if ( acfCount > cap && ! window.confirm( `Expanding every block loads ${ acfCount } ACF forms at once, which can be slow on a large page. Continue?` ) ) return;
+	const performExpandAll = ( all ) => {
 		setExpandedChildren( new Set( all.filter( ( block ) => block.innerBlocks?.length ).map( ( block ) => block.clientId ) ) );
 		setOpenPanels( new Set( all.map( ( block ) => block.clientId ) ) );
 		setVisitedAcfPanels( ( current ) => new Set( [ ...current, ...all.filter( ( block ) => adapterFor( block, config.blockTypes[ block.name ] || {} ).id === 'acf' ).map( ( block ) => block.clientId ) ] ) );
 		setAnnouncement( `${ all.length } blocks expanded.` );
+	};
+	const expandAll = ( origin = document.activeElement ) => {
+		const all = collectBlocks( controller.blocks );
+		const acfCount = all.filter( ( block ) => adapterFor( block, config.blockTypes[ block.name ] || {} ).id === 'acf' ).length;
+		const cap = Number( config.expandWarnAt ) || 8;
+		if ( acfCount > cap ) {
+			setConfirmDialog( {
+				title: `Expand all ${ acfCount } blocks?`,
+				message: `Expanding every block loads ${ acfCount } ACF forms at once, which can be slow on a large page.`,
+				confirmLabel: 'Expand all',
+				destructive: false,
+				origin,
+				onConfirm: () => {
+					setConfirmDialog( null );
+					performExpandAll( all );
+				},
+			} );
+			return;
+		}
+		performExpandAll( all );
 	};
 
 	const collapseAll = () => {
@@ -849,8 +957,36 @@ export function HerdEditorApp( { config } ) {
 		evictForms( formLifecycle.collapseInactive() );
 		setAnnouncement( 'Safe inactive forms released.' );
 	};
+	const modalOpen = Boolean( movingId || preview || commandPaletteOpen || duplicationReview || confirmDialog );
+	useEffect( () => {
+		const onShortcut = ( event ) => {
+			const action = classifyEditorShortcut( event );
+			if ( ! action ) return;
+			if ( action === 'save' ) {
+				event.preventDefault();
+				if ( document.querySelector( '[data-herd-busy]' ) ) return;
+				if ( document.getElementById( 'post' )?.classList.contains( 'herd-lock-lost' ) ) return;
+				/* Published posts save through #publish (Update); drafts save through #save-post so Cmd/Ctrl+S never publishes a draft. */
+				const control = config.isPublished
+					? document.getElementById( 'publish' )
+					: ( document.getElementById( 'save-post' ) || document.getElementById( 'herd-default-save' ) );
+				control?.click();
+				return;
+			}
+			if ( modalOpen ) return;
+			if ( action === 'undo' && controller.canUndo ) {
+				event.preventDefault();
+				jump( 'Change undone.', () => controller.undo() );
+			} else if ( action === 'redo' && controller.canRedo ) {
+				event.preventDefault();
+				jump( 'Change redone.', () => controller.redo() );
+			}
+		};
+		window.addEventListener( 'keydown', onShortcut );
+		return () => window.removeEventListener( 'keydown', onShortcut );
+	}, [ modalOpen, generation ] );
 	const commands = createCommandRegistry( {
-		find: () => searchRef.current?.focus(), insert: () => setOpenGap( named.length ), expandAll, collapseAll,
+		find: () => searchRef.current?.focus(), toggleOutline, insert: () => setOpenGap( named.length ), expandAll: () => expandAll(), collapseAll,
 		duplicate: () => requestDuplicate( selectedBlock ), remove: () => deleteBlock( selectedBlock ), move: () => setMovingId( selectedBlock?.clientId || null ),
 		preview: () => openBlockPreview( selectedBlock ), toggleVisibility: () => toggleBlockVisibility( selectedBlock ),
 		nextValidation: () => { const result = validationErrors.find( ( item ) => item.blockId ); if ( result ) { setOpenPanels( ( current ) => new Set( current ).add( result.blockId ) ); focusId( result.blockId ); } },
@@ -905,6 +1041,7 @@ export function HerdEditorApp( { config } ) {
 	const barTools = el( BarTools, {
 		dirty,
 		dirtyDomains: { ...dirtyDomains, block: controller.dirty ? 1 : dirtyDomains.block },
+		blocksAutosaved,
 		saveState,
 		savedLabel: config.modifiedHuman || 'saved',
 		statusLabel: config.statusLabel || 'Draft',
@@ -958,7 +1095,7 @@ export function HerdEditorApp( { config } ) {
 
 		el( 'p', { className: 'screen-reader-text', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' }, announcement ),
 
-		el( 'div', { className: 'herd-workspace' },
+		el( 'div', { className: `herd-workspace${ outlineOpen ? ' has-outline' : '' }` },
 		/* The document column. Wrapped rather than left as loose grid children:
 		 * two of them are conditional, so the outline beside it had no fixed row
 		 * count to span. One child leaves the grid nothing to count. */
@@ -983,9 +1120,10 @@ export function HerdEditorApp( { config } ) {
 			 * search that hides half of it has not made the document shorter. */
 			el( 'span', { className: 'herd-toolbar__count' }, `${ named.length } ${ named.length === 1 ? 'block' : 'blocks' }` ),
 			el( 'span', { className: 'herd-toolbar__acts' },
+				el( 'button', { type: 'button', className: `herd-linkbtn${ outlineOpen ? ' is-on' : '' }`, 'aria-pressed': outlineOpen, onClick: toggleOutline }, 'Outline' ),
 				el( 'button', { type: 'button', className: 'herd-linkbtn', onClick: collapseAll }, 'Collapse all' ),
 				el( 'button', { type: 'button', className: 'herd-linkbtn', onClick: collapseInactiveForms }, 'Collapse inactive forms' ),
-				el( 'button', { type: 'button', className: 'herd-linkbtn', onClick: expandAll }, 'Expand all' ) ) ),
+				el( 'button', { type: 'button', className: 'herd-linkbtn', onClick: ( event ) => expandAll( event.currentTarget ) }, 'Expand all' ) ) ),
 
 		rows.length === 0 && el( Notice, { status: 'info' }, search ? 'No blocks match this search.' : 'This document has no blocks. Add an ACF block to begin.' ),
 
@@ -1067,7 +1205,7 @@ export function HerdEditorApp( { config } ) {
 				onDuplicate: () => requestDuplicate( block ),
 				onMove: structural && policy.move && allowed( 'move', block ) && named.length > 1 ? () => setMovingId( block.clientId ) : null,
 				onPreview: adapter.id === 'acf' && metadata.registered ? ( event ) => openBlockPreview( block, event.currentTarget ) : null,
-				onDelete: () => deleteBlock( block ),
+				onDelete: ( event ) => deleteBlock( block, event.currentTarget ),
 			}, ...( renderPanel
 				? [
 					panelFor( row, adapter ),
@@ -1112,7 +1250,7 @@ export function HerdEditorApp( { config } ) {
 			},
 		}, '+ Add block' ) ),
 
-		el( DocumentOutline, { rows: outline, onSelect: selectOutlineRow } ) ),
+		outlineOpen && el( DocumentOutline, { rows: outline, activeId: activeOutlineId || focusedId, onSelect: selectOutlineRow, onClose: toggleOutline } ) ),
 		/* Portalled for the reason the move dialog is: rendered inside .herd-main,
 		 * this drew underneath the sticky rail. */
 		preview && createPortal( el( PreviewDrawer, {
@@ -1120,6 +1258,11 @@ export function HerdEditorApp( { config } ) {
 			nonce: config.previewNonce,
 			onClose: () => setPreview( null ),
 			onEdit: () => { setOpenPanels( ( current ) => new Set( current ).add( preview.block.clientId ) ); setPreview( null ); },
+			onStep: stepPreview,
+		} ), document.body ),
+		confirmDialog && createPortal( el( ConfirmDialog, {
+			...confirmDialog,
+			onCancel: () => setConfirmDialog( null ),
 		} ), document.body ),
 		duplicationReview && createPortal( el( DuplicationDialog, { block: duplicationReview, title: nameOf( duplicationReview ), profiles: config.duplicationProfiles, fields: config.acfFields, onDuplicate: ( clear ) => duplicateBlock( duplicationReview, clear ), onClose: () => setDuplicationReview( null ) } ), document.body ),
 		commandPaletteOpen && createPortal( el( CommandPalette, { commands, context: commandContext, onClose: () => setCommandPaletteOpen( false ) } ), document.body ),

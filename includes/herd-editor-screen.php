@@ -248,7 +248,7 @@ $herd_saved       = herd_editor_saved_notice( $post );
 
 		<div class="herd-cols">
 			<main class="herd-main">
-				<?php if ( current_user_can( 'manage_options' ) ) : ?>
+				<?php if ( current_user_can( 'manage_options' ) && herd_editor_has_structural_restrictions( $post ) ) : ?>
 					<p class="herd-governance-notice">
 						<?php esc_html_e( 'Herd structural restrictions apply only in Herd Editor. Authors who can access the Block Editor can still change composition there.', 'herd-editor' ); ?>
 					</p>

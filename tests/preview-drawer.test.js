@@ -18,11 +18,12 @@ test( 'preview cache serves fresh entries and expires them before the server tra
 	clearPreviewCache();
 	const key = previewCacheKey( { key: 'block-2', context: { postType: 'page' } } );
 	const t0 = 1_700_000_000_000;
-	setCachedPreview( key, { frameUrl: '/wp-admin/admin-ajax.php?token=abc', empty: false }, t0 );
+	setCachedPreview( key, { frameUrl: '/?p=42&preview=true&herd_block_preview=abc', empty: false, description: 'Alternating image and text.' }, t0 );
 
 	const hit = getCachedPreview( key, t0 + PREVIEW_CACHE_TTL_MS - 1 );
-	assert.equal( hit?.frameUrl, '/wp-admin/admin-ajax.php?token=abc' );
+	assert.equal( hit?.frameUrl, '/?p=42&preview=true&herd_block_preview=abc' );
 	assert.equal( hit?.empty, false );
+	assert.equal( hit?.description, 'Alternating image and text.' );
 
 	const expired = getCachedPreview( key, t0 + PREVIEW_CACHE_TTL_MS );
 	assert.equal( expired, null );

@@ -8,7 +8,7 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 const { createElement, createRoot } = await import( '@wordpress/element' );
 const { act } = await import( 'react' );
-const { InlineRichText, normalizeInlineHtml, normalizeRichTextHtml } = await import( '../src/ui/InlineRichText.js' );
+const { InlineRichText, normalizeInlineHtml, normalizeRichTextHtml, sanitizeLinkUrl } = await import( '../src/ui/InlineRichText.js' );
 
 /* Markup Gutenberg writes into a paragraph, in Gutenberg's own spelling. */
 const GUTENBERG = 'See <a href="https://marshall.edu/x" data-type="page" data-id="12">x</a>, '
@@ -89,4 +89,52 @@ test( 'Enter never lets the browser nest a block element inside the paragraph', 
 		assert.equal( prevented, true, `singleLine: ${ singleLine }` );
 		await unmount();
 	}
+} );
+
+test( 'sanitizeLinkUrl blocks unsafe schemes and preserves normal URLs', () => {
+	assert.equal( sanitizeLinkUrl( 'https://marshall.edu/apply' ), 'https://marshall.edu/apply' );
+	assert.equal( sanitizeLinkUrl( '/admissions#dates' ), '/admissions#dates' );
+	assert.equal( sanitizeLinkUrl( 'mailto:info@marshall.edu' ), 'mailto:info@marshall.edu' );
+	assert.equal( sanitizeLinkUrl( 'javascript:alert(1)' ), '' );
+	assert.equal( sanitizeLinkUrl( '  DATA:text/html,<script>' ), '' );
+	assert.equal( sanitizeLinkUrl( '   ' ), '' );
+} );
+
+test( 'inline link bar edits an existing link without calling window.prompt', async () => {
+	let prompted = false;
+	dom.window.prompt = () => { prompted = true; return 'https://bad.example'; };
+	const host = document.createElement( 'div' );
+	document.body.appendChild( host );
+	const changes = [];
+	const root = createRoot( host );
+	await act( async () => root.render( createElement( InlineRichText, {
+		value: 'Read <a href="https://marshall.edu/old" data-type="page">guide</a> now',
+		onChange: ( value ) => changes.push( value ),
+	} ) ) );
+	const anchor = host.querySelector( 'a' );
+	const range = document.createRange();
+	range.selectNodeContents( anchor.firstChild );
+	const selection = dom.window.getSelection();
+	selection.removeAllRanges();
+	selection.addRange( range );
+
+	const linkButton = Array.from( host.querySelectorAll( 'button' ) ).find( ( button ) => button.textContent === 'Link' );
+	await act( async () => linkButton.click() );
+	assert.equal( prompted, false );
+	const input = host.querySelector( '.herd-richtext__linkinput' );
+	assert.equal( input.value, 'https://marshall.edu/old' );
+
+	const valueSetter = Object.getOwnPropertyDescriptor( dom.window.HTMLInputElement.prototype, 'value' ).set;
+	await act( async () => {
+		valueSetter.call( input, 'https://marshall.edu/new' );
+		input.dispatchEvent( new dom.window.Event( 'input', { bubbles: true } ) );
+	} );
+	const applyButton = Array.from( host.querySelectorAll( 'button' ) ).find( ( button ) => button.textContent === 'Apply' );
+	await act( async () => applyButton.click() );
+
+	assert.equal( host.querySelector( '.herd-richtext__linkinput' ), null );
+	assert.equal( changes.length, 1 );
+	assert.ok( changes[ 0 ].includes( 'href="https://marshall.edu/new"' ) );
+	assert.ok( changes[ 0 ].includes( 'data-type="page"' ) );
+	await act( async () => root.unmount() );
 } );

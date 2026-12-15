@@ -26,3 +26,17 @@ function acf_validate_value( $value, $field, $input ) {}
  * @return object|false
  */
 function acf_get_field_type( $name ) {}
+
+/**
+ * Render an ACF block.
+ *
+ * @param array<string, mixed>      $attributes     Block attributes.
+ * @param string                    $content        Inner block content.
+ * @param bool                      $is_preview     Whether rendering in editor preview mode.
+ * @param int                       $post_id        Post ID.
+ * @param object|null               $wp_block       Block instance.
+ * @param array<string, mixed>|bool $context        Block context.
+ * @param bool                      $is_ajax_render Whether rendering over AJAX.
+ * @return string
+ */
+function acf_rendered_block( $attributes, $content = '', $is_preview = false, $post_id = 0, $wp_block = null, $context = false, $is_ajax_render = false ) {}
