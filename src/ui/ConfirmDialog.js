@@ -18,7 +18,8 @@ export function ConfirmDialog( {
 	const confirmRef = useRef( null );
 
 	useEffect( () => {
-		confirmRef.current?.focus();
+		/* A stray Enter should never confirm something destructive. */
+		( destructive ? cancelRef : confirmRef ).current?.focus();
 		return () => {
 			if ( origin && origin.isConnected ) origin.focus();
 		};

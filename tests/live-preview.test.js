@@ -142,6 +142,7 @@ test( 'a preview request that lands after a newer one does not overwrite its con
 		function get_post( $id ) { return (object) array( 'ID' => $id ); }
 		function herd_editor_supports_post() { return true; }
 		function check_ajax_referer() { return true; }
+		function current_user_can() { return true; }
 		function get_current_user_id() { return 7; }
 		function get_preview_post_link() { return 'https://example.test/?p=42&preview=true'; }
 		function add_query_arg( $args, $url ) { return $url . '&' . http_build_query( $args ); }

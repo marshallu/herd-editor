@@ -26,7 +26,7 @@ test( 'search resolves ACF labels, choice labels, link values, and warnings', ()
 	assert.equal( searchRows( [ block ], 'duplicate anchor', { 'acf/card': { registered: true } }, options )[ 0 ].match.location, 'warning' );
 } );
 
-test( 'PHP field collection walks nested sub-fields and revision diffs resolve labels via companion keys', { skip: ! hasPhp }, () => {
+test( 'PHP field collection walks nested sub-fields and revision diffs number only repeater rows', { skip: ! hasPhp }, () => {
 	const script = `
 		define( 'ABSPATH', '/' );
 		function is_multisite() { return false; }
@@ -47,16 +47,19 @@ test( 'PHP field collection walks nested sub-fields and revision diffs resolve l
 		herd_editor_collect_search_fields( array(
 			array(
 				'key' => 'field_theme',
+				'name' => 'style',
 				'label' => 'Colour scheme',
 				'choices' => array( 'dark' => 'Dark mode', 'light' => 'Light mode' ),
 			),
 			array(
 				'key' => 'field_cards',
+				'name' => 'cards',
 				'label' => 'Cards',
 				'sub_fields' => array(
-					array( 'key' => 'field_card_heading', 'label' => 'Card heading' ),
+					array( 'key' => 'field_card_heading', 'name' => 'heading', 'label' => 'Card heading' ),
 				),
 			),
+			array( 'key' => 'field_column_heading', 'name' => 'column_2_heading', 'label' => 'Second column heading' ),
 			array(
 				'key' => 'field_modules',
 				'label' => 'Modules',
@@ -74,10 +77,12 @@ test( 'PHP field collection walks nested sub-fields and revision diffs resolve l
 			array(
 				'style' => 'light', '_style' => 'field_theme',
 				'cards_0_heading' => 'Old', '_cards_0_heading' => 'field_card_heading',
+				'column_2_heading' => 'Before', '_column_2_heading' => 'field_column_heading',
 			),
 			array(
 				'style' => 'dark', '_style' => 'field_theme',
 				'cards_0_heading' => 'New', '_cards_0_heading' => 'field_card_heading',
+				'column_2_heading' => 'After', '_column_2_heading' => 'field_column_heading',
 			),
 			$map
 		);
@@ -100,6 +105,7 @@ test( 'PHP field collection walks nested sub-fields and revision diffs resolve l
 	assert.deepEqual( output.changes, [
 		{ label: 'Colour scheme', before: 'Light mode', after: 'Dark mode' },
 		{ label: 'Card heading (#1)', before: 'Old', after: 'New' },
+		{ label: 'Second column heading', before: 'Before', after: 'After' },
 	] );
 	assert.equal( output.unrestricted, false );
 	assert.equal( output.restricted, true );

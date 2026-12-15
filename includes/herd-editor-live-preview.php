@@ -3,9 +3,10 @@
  * Full-page live split-screen preview for Herd Editor.
  *
  * Renders the editor's current serialized Gutenberg markup (`post_content`) and
- * unsaved title through WordPress's own front-end preview route (`template_redirect`),
- * strictly in memory for the current authenticated editor. Nothing is written to
- * the database, persistent object cache, or saved `post_content`.
+ * unsaved title through WordPress's own front-end preview route (`template_redirect`)
+ * for the current authenticated editor. The unsaved document waits in a
+ * 15-minute transient bound to that user and post; the post itself and its
+ * saved `post_content` are never written.
  *
  * @package herd-editor
  */
@@ -128,6 +129,19 @@ function herd_editor_live_preview_state( $next = null ) {
 }
 
 /**
+ * Whether this request renders Herd's live split-screen preview.
+ *
+ * The preview reloads the page each time an editor pauses typing, so a theme
+ * can use this to skip analytics and other tracking that would count every
+ * reload as a visit. True from `template_redirect` onward.
+ *
+ * @return bool
+ */
+function herd_editor_is_live_preview() {
+	return null !== herd_editor_live_preview_state();
+}
+
+/**
  * Create or update a short-lived, user-bound full-page live preview token.
  *
  * Reuses the session's existing transient token when supplied and verified for
@@ -144,8 +158,15 @@ function herd_editor_ajax_create_page_preview() {
 	}
 	check_ajax_referer( 'herd_editor_preview_' . $post_id, 'nonce' );
 
-	// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- serialized Gutenberg post_content rendered only for this verified editor's preview.
-	$content    = isset( $_POST['content'] ) ? (string) wp_unslash( $_POST['content'] ) : '';
+	// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- filtered below exactly as saving would filter it.
+	$content = isset( $_POST['content'] ) ? (string) wp_unslash( $_POST['content'] ) : '';
+	/*
+	 * Saving runs content through KSES for anyone without `unfiltered_html`.
+	 * Preview it the same way, so it never shows markup the save will strip.
+	 */
+	if ( ! current_user_can( 'unfiltered_html' ) ) {
+		$content = wp_kses_post( $content );
+	}
 	$title      = isset( $_POST['title'] ) ? sanitize_text_field( wp_unslash( $_POST['title'] ) ) : '';
 	// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- JSON array validated per-element by herd_editor_live_preview_sanitize_client_ids().
 	$client_ids = isset( $_POST['clientIds'] ) ? herd_editor_live_preview_sanitize_client_ids( wp_unslash( $_POST['clientIds'] ) ) : array();

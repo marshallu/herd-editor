@@ -191,3 +191,7 @@ Herd stores no transients, tables or postmeta of its own — a width lives in AC
 
 Every one of these is also a control on Settings → Herd Editor, except the
 width, layout-field and rail filters, which are developer-level.
+
+Live Preview reloads the page each time an editor pauses typing. A theme that
+prints analytics or other tracking can skip it there with
+`herd_editor_is_live_preview()`, which is true from `template_redirect` on.

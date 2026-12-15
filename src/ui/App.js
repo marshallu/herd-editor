@@ -677,18 +677,16 @@ export function HerdEditorApp( { config } ) {
 		} );
 	};
 	const toggleLivePreview = () => {
-		setLivePreviewOpen( ( current ) => {
-			const next = ! current;
-			if ( next ) {
-				setPreview( null );
-				setPostTitle( document.getElementById( 'title' )?.value ?? '' );
-				setAnnouncement( 'Live split-screen preview opened.' );
-			} else {
-				setSettingsDrawerOpen( false );
-				setAnnouncement( 'Live split-screen preview closed.' );
-			}
-			return next;
-		} );
+		const next = ! livePreviewOpen;
+		setLivePreviewOpen( next );
+		if ( next ) {
+			setPreview( null );
+			setPostTitle( document.getElementById( 'title' )?.value ?? '' );
+			setAnnouncement( 'Live split-screen preview opened.' );
+		} else {
+			setSettingsDrawerOpen( false );
+			setAnnouncement( 'Live split-screen preview closed.' );
+		}
 	};
 	const handleSplitChange = ( nextPct ) => {
 		const saved = saveSplitPercent( nextPct );

@@ -55,8 +55,8 @@ function herd_editor_has_acf_pro() {
  * Walks top-level fields as well as repeater/group `sub_fields` and flexible-content
  * `layouts[*]['sub_fields']` so both search and revision diffs resolve nested fields.
  *
- * @param array<int|string, mixed>                                            $fields ACF field definitions.
- * @param array<string, array{label: string, choices: array<string, string>}> $map    Accumulator keyed by field key.
+ * @param array<int|string, mixed>                                                          $fields ACF field definitions.
+ * @param array<string, array{label: string, name: string, choices: array<string, string>}> $map    Accumulator keyed by field key.
  * @return void
  */
 function herd_editor_collect_search_fields( $fields, &$map ) {
@@ -73,6 +73,7 @@ function herd_editor_collect_search_fields( $fields, &$map ) {
 			}
 			$map[ (string) $field['key'] ] = array(
 				'label'   => wp_strip_all_tags( (string) ( $field['label'] ?? '' ) ),
+				'name'    => (string) ( $field['name'] ?? '' ),
 				'choices' => $choices,
 			);
 		}
@@ -94,7 +95,7 @@ function herd_editor_collect_search_fields( $fields, &$map ) {
  *
  * @param string     $content Post content.
  * @param array|null $blocks  Optional pre-parsed block tree.
- * @return array<string, array{label: string, choices: array<string, string>}>
+ * @return array<string, array{label: string, name: string, choices: array<string, string>}>
  */
 function herd_editor_search_fields( $content, $blocks = null ) {
 	if ( ! function_exists( 'acf_get_block_fields' ) ) {
@@ -1563,7 +1564,13 @@ function herd_editor_revision_field_changes( $before, $after, $field_map ) {
 			: ( isset( $field_map[ $key ] ) ? $field_map[ $key ] : array() );
 		$label   = ! empty( $meta['label'] ) ? (string) $meta['label'] : $key;
 		$choices = isset( $meta['choices'] ) && is_array( $meta['choices'] ) ? $meta['choices'] : array();
-		if ( ! empty( $meta['label'] ) && preg_match( '/_(\d+)_[^_]/', $key, $row_match ) ) {
+		/*
+		 * A repeater or flexible row stores its sub-field as `{parent}_{row}_{name}`.
+		 * Matching the field's own name keeps a top-level field whose name merely
+		 * contains `_2_` from being labelled as a row.
+		 */
+		$name = isset( $meta['name'] ) ? (string) $meta['name'] : '';
+		if ( ! empty( $meta['label'] ) && '' !== $name && $name !== $key && preg_match( '/_(\d+)_' . preg_quote( $name, '/' ) . '$/', $key, $row_match ) ) {
 			$label = sprintf( '%s (#%d)', $label, (int) $row_match[1] + 1 );
 		}
 		$changes[] = array(
